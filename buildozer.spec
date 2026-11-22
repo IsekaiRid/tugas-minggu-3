@@ -29,6 +29,8 @@ p4a.branch = v2026.05.09
 
 android.gradle_dependencies = com.google.android.gms:play-services-location:21.3.0
 android.enable_androidx = True
+android.add_compile_options = "sourceCompatibility = 1.8", "targetCompatibility = 1.8"
+
 
 # Kalau masih crash setelah semua fix lain, coba turunkan android.api ke 35
 android.api = 36
