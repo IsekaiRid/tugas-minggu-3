@@ -60,7 +60,7 @@
         RotatableMap:
             id: map_view
             size_hint: None, None
-            size: [(root.width ** 2 + root.height ** 2) ** .5] * 2
+            size: ([(root.width ** 2 + root.height ** 2) ** .5] * 2) if root.follow_heading else root.size
             center: root.center
             disabled: root.follow_heading
             lat: -6.9175

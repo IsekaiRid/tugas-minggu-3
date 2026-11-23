@@ -1,10 +1,8 @@
-
 import json
 import os
 import time
 from collections import deque
 
-from kivy.animation import Animation
 from kivy.clock import Clock
 from kivy.factory import Factory
 from kivy.metrics import dp
@@ -26,6 +24,16 @@ from content.service.compass_manager import CompassManager
 LIVE_FILE = Paths.TRACK
 
 ORANGE = (1, 0.4, 0.13, 1)
+
+# ---- Parameter performa (silakan disetel) ----
+CHUNK = 150            # titik per objek Line (mencegah copy list raksasa)
+MIN_PX = 3             # titik < 3 px dari titik sebelumnya tidak digambar
+REPOSITION_DELAY = 0.15  # debounce redraw jalur saat peta digeser/zoom
+ANIM_FPS = 15          # animasi marker 15 fps (dulu 60 fps)
+COMPASS_HZ = 5
+COMPASS_MIN_DELTA = 3  # derajat; perubahan lebih kecil diabaikan
+MAX_ZOOM = 17          # zoom tinggi = jauh lebih banyak tile di RAM
+MIN_ZOOM = 10
 
 
 class RecordModal(ModalView):
@@ -106,31 +114,48 @@ class RecordModal(ModalView):
 
 
 class TrackLine(MapLayer):
+    """
+    Optimasi:
+    - Line dipecah per CHUNK titik -> add_point hanya menyentuh <=150 titik,
+      bukan seluruh jalur (sebelumnya O(n) per titik, jadi O(n^2) total).
+    - Titik yang terlalu dekat (dalam piksel) tidak digambar.
+    - reposition() di-debounce, dan menggambar ulang dengan decimation.
+    """
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
 
         self.segments = [[]]
-        self.lines = []
+
+        self._cur_line = None
+        self._cur_pts = []
 
         self.tail_line = None
         self.tail_pos = None
 
-    def _new_line(self, points=None):
+        self._repos_trigger = Clock.create_trigger(
+            self._do_reposition,
+            REPOSITION_DELAY
+        )
+
+    # ---------- helper ----------
+
+    def _open_line(self, points):
 
         with self.canvas:
             Color(*ORANGE)
 
             line = Line(
-                points=points or [],
+                points=points,
                 width=3,
                 cap="round",
                 joint="round"
             )
 
-        self.lines.append(line)
+        self._cur_line = line
+        self._cur_pts = list(points)
 
-        return line
+    # ---------- API ----------
 
     def add_point(self, lat, lon):
 
@@ -141,21 +166,36 @@ class TrackLine(MapLayer):
         if mapview is None:
             return
 
-        if len(self.lines) < len(self.segments):
-            self._new_line()
-
         x, y = mapview.get_window_xy_from(
             lat,
             lon,
             mapview.zoom
         )
 
-        self.lines[-1].points += [x, y]
+        if self._cur_line is None:
+            self._open_line([x, y])
+            return
+
+        pts = self._cur_pts
+
+        # lewati titik yang nyaris menumpuk
+        if abs(x - pts[-2]) + abs(y - pts[-1]) < MIN_PX:
+            return
+
+        pts.extend((x, y))
+        self._cur_line.points = pts
+
+        if len(pts) >= CHUNK * 2:
+            # mulai Line baru, sambung dari titik terakhir
+            self._open_line(pts[-2:])
 
     def break_line(self):
 
         if self.segments[-1]:
             self.segments.append([])
+
+        self._cur_line = None
+        self._cur_pts = []
 
         self.clear_tail()
 
@@ -181,23 +221,12 @@ class TrackLine(MapLayer):
                 )
 
         zoom = mapview.zoom
+        get_xy = mapview.get_window_xy_from
 
-        ax, ay = mapview.get_window_xy_from(
-            segment[-1][0],
-            segment[-1][1],
-            zoom
-        )
+        ax, ay = get_xy(segment[-1][0], segment[-1][1], zoom)
+        bx, by = get_xy(lat, lon, zoom)
 
-        bx, by = mapview.get_window_xy_from(
-            lat,
-            lon,
-            zoom
-        )
-
-        self.tail_line.points = [
-            ax, ay,
-            bx, by
-        ]
+        self.tail_line.points = [ax, ay, bx, by]
 
     def clear_tail(self):
 
@@ -209,7 +238,9 @@ class TrackLine(MapLayer):
     def clear(self):
 
         self.segments = [[]]
-        self.lines = []
+
+        self._cur_line = None
+        self._cur_pts = []
 
         self.tail_line = None
         self.tail_pos = None
@@ -217,6 +248,10 @@ class TrackLine(MapLayer):
         self.canvas.clear()
 
     def reposition(self):
+        # dipanggil MapView berkali-kali saat geser/zoom -> debounce
+        self._repos_trigger()
+
+    def _do_reposition(self, *_):
 
         mapview = self.parent
 
@@ -225,29 +260,48 @@ class TrackLine(MapLayer):
 
         self.canvas.clear()
 
-        self.lines = []
+        self._cur_line = None
+        self._cur_pts = []
         self.tail_line = None
 
         zoom = mapview.zoom
+        get_xy = mapview.get_window_xy_from
+        step = CHUNK * 2
 
         for segment in self.segments:
 
             if not segment:
                 continue
 
-            points = []
+            pts = []
+            lx = ly = None
+            x = y = None
 
             for lat, lon in segment:
 
-                points.extend(
-                    mapview.get_window_xy_from(
-                        lat,
-                        lon,
-                        zoom
-                    )
-                )
+                x, y = get_xy(lat, lon, zoom)
 
-            self._new_line(points)
+                if (
+                    lx is not None
+                    and abs(x - lx) + abs(y - ly) < MIN_PX
+                ):
+                    continue
+
+                pts.extend((x, y))
+                lx, ly = x, y
+
+            # pastikan titik paling akhir ikut tergambar
+            if x is not None and (x, y) != (lx, ly):
+                pts.extend((x, y))
+
+            n = len(pts)
+
+            for i in range(0, max(n - 2, 1), step):
+                self._open_line(pts[i:i + step + 2])
+
+        if not self.segments[-1]:
+            self._cur_line = None
+            self._cur_pts = []
 
         if self.tail_pos:
             self.set_tail(*self.tail_pos)
@@ -260,6 +314,12 @@ class Record(MDScreen):
 
     _anim = None
     _target = None
+    _a_from = None
+    _a_dur = 1.0
+    _a_t0 = 0.0
+
+    _last_heading = None
+    _last_status = ""
 
     recording = BooleanProperty(False)
     paused = BooleanProperty(False)
@@ -307,6 +367,13 @@ class Record(MDScreen):
                 repr(e)
             )
 
+        # batasi zoom -> jumlah tile di RAM jauh berkurang
+        try:
+            self.map_view.map_source.max_zoom = MAX_ZOOM
+            self.map_view.map_source.min_zoom = MIN_ZOOM
+        except Exception as e:
+            print("[record] zoom limit error:", repr(e))
+
         self.map_view.bind(
             zoom=self.update_marker_scale
         )
@@ -347,7 +414,7 @@ class Record(MDScreen):
 
             self._compass_clock = Clock.schedule_interval(
                 self._update_compass,
-                1 / 5
+                1 / COMPASS_HZ
             )
 
     def _stop_compass(self):
@@ -366,6 +433,18 @@ class Record(MDScreen):
         if heading is None:
             return
 
+        # abaikan getaran kecil -> hindari redraw canvas tiap 0.2 dtk
+        if self._last_heading is not None:
+
+            diff = (
+                (heading - self._last_heading + 540) % 360
+            ) - 180
+
+            if abs(diff) < COMPASS_MIN_DELTA:
+                return
+
+        self._last_heading = heading
+
         self.ids.compass.angle = heading
 
         if self.follow_heading:
@@ -376,6 +455,9 @@ class Record(MDScreen):
     def toggle_follow(self):
 
         self.follow_heading = not self.follow_heading
+
+        # paksa update heading berikutnya
+        self._last_heading = None
 
         if self.follow_heading:
 
@@ -580,23 +662,36 @@ class Record(MDScreen):
 
         self._target = (lat, lon, sid)
 
-        animation = Animation(
-            lat=lat,
-            lon=lon,
-            duration=gap,
-            t="linear"
+        # Interpolasi manual 15 fps, menggantikan kivy Animation 60 fps
+        self._a_from = (
+            self.human_position.lat,
+            self.human_position.lon
+        )
+        self._a_dur = gap
+        self._a_t0 = time.monotonic()
+
+        self._anim = Clock.schedule_interval(
+            self._anim_step,
+            1 / ANIM_FPS
         )
 
-        animation.bind(
-            on_progress=self._on_anim_progress,
-            on_complete=self._on_anim_done
+    def _anim_step(self, dt):
+
+        if self._target is None:
+            return
+
+        progress = min(
+            1.0,
+            (time.monotonic() - self._a_t0) / self._a_dur
         )
 
-        self._anim = animation
+        lat0, lon0 = self._a_from
+        lat1, lon1, _ = self._target
 
-        animation.start(self.human_position)
+        lat = lat0 + (lat1 - lat0) * progress
+        lon = lon0 + (lon1 - lon0) * progress
 
-    def _on_anim_progress(self, anim, widget, progress):
+        self.move_marker(lat, lon)
 
         if self.follow_heading:
 
@@ -606,19 +701,18 @@ class Record(MDScreen):
 
                 self._last_follow_update = now
 
-                self.map_view.center_on(
-                    widget.lat,
-                    widget.lon
-                )
+                self.map_view.center_on(lat, lon)
 
-        self.ids.track_line.set_tail(
-            widget.lat,
-            widget.lon
-        )
+        self.ids.track_line.set_tail(lat, lon)
 
-    def _on_anim_done(self, anim, widget):
+        if progress >= 1.0:
 
-        self._anim = None
+            self._anim.cancel()
+            self._anim = None
+
+            self._on_anim_done()
+
+    def _on_anim_done(self):
 
         if self._target:
 
@@ -637,10 +731,7 @@ class Record(MDScreen):
         if self._anim is None:
             return
 
-        self._anim.cancel(
-            self.human_position
-        )
-
+        self._anim.cancel()
         self._anim = None
 
         target = self._target
@@ -733,10 +824,15 @@ class Record(MDScreen):
             CompassManager.heading()
         )
 
-        self.status.text = (
+        text = (
             f"{timer}\n{position}"
             + (f"\n{direction}" if direction else "")
         )
+
+        # jangan sentuh label kalau teks tidak berubah
+        if text != self._last_status:
+            self._last_status = text
+            self.status.text = text
 
     def update_marker_scale(self, map_view, zoom):
 
@@ -780,6 +876,7 @@ class Record(MDScreen):
         self.paused_total = 0
 
         self._offset = 0
+        self._last_status = ""
 
         self.ids.track_line.clear()
 

@@ -21,6 +21,25 @@ icon.filename = %(source.dir)s/assets/icon/icon.png
 presplash.filename = %(source.dir)s/assets/img/presplash.jpg
 android.presplash_color = #FFFFFF
 
+# (bool) Set to 0 to not automatically hide the splash screen and not override
+# the Android activity based on the current active screen of the application.
+android.presplash_autoclose = 0
+
+# (bool) Set to 1 to keep the presplash screen on until the app is ready to draw its first frame
+android.presplash_keep = 1
+
+# (bool) Enable multidex for older Android versions (>= Android 4.4, API level 19)
+android.add_multidex = 1
+
+# (bool) Enable Android App Bundle (AAB) or multiple APKs for different CPU architectures
+android.enable_splits = 1
+
+# (bool) Enable jnius for Kivy's interaction with Android APIs
+android.jnius = 1
+
+# (bool) Enable wakelock to prevent the device from sleeping for background tasks
+android.wakelock = 1
+
 p4a.branch = v2026.05.09
 p4a.local_recipes = %(source.dir)s/p4a-recipes
 
