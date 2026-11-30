@@ -4,14 +4,13 @@ import time
 from collections import deque
 
 from kivy.clock import Clock
-from kivy.factory import Factory
-from kivy.metrics import dp
-from kivy.properties import BooleanProperty
-from kivy.uix.modalview import ModalView
 from kivy.graphics import Color, Line
 from kivy.lang import Builder
+from kivy.properties import BooleanProperty, ObjectProperty, StringProperty
+from kivy.uix.modalview import ModalView
 
-from kivy_garden.mapview import MapLayer, MapView
+# MapView/MapMarker diimpor supaya terdaftar di Factory untuk dipakai kv
+from kivy_garden.mapview import MapLayer, MapMarker, MapView  # noqa: F401
 from kivymd.app import MDApp
 from kivymd.uix.screen import MDScreen
 
@@ -25,85 +24,112 @@ LIVE_FILE = Paths.TRACK
 
 ORANGE = (1, 0.4, 0.13, 1)
 
-# ---- Parameter performa (silakan disetel) ----
-CHUNK = 150            # titik per objek Line (mencegah copy list raksasa)
-MIN_PX = 3             # titik < 3 px dari titik sebelumnya tidak digambar
-REPOSITION_DELAY = 0.15  # debounce redraw jalur saat peta digeser/zoom
-ANIM_FPS = 15          # animasi marker 15 fps (dulu 60 fps)
+# ---- Parameter performa ----
+CHUNK = 150
+MIN_PX = 3
+REPOSITION_DELAY = 0.15
+ANIM_FPS = 15
 COMPASS_HZ = 5
-COMPASS_MIN_DELTA = 3  # derajat; perubahan lebih kecil diabaikan
-MAX_ZOOM = 17          # zoom tinggi = jauh lebih banyak tile di RAM
+COMPASS_MIN_DELTA = 3
+MAX_ZOOM = 17
 MIN_ZOOM = 10
+
+COMPASS_STOP_ON_LEAVE = True
+
+STOP_CONFIRM_SECONDS = 3
 
 
 class RecordModal(ModalView):
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.started = False
+    record = ObjectProperty(None)
+    started = BooleanProperty(False)
+    message = StringProperty("")
 
-    def on_start(self):
+    def start_pressed(self):
 
         if self.started:
             return
 
-        if not TrackManager.has_permission():
-            TrackManager.ask_permission(
-                self._after_permission
-            )
-            return
+        self.message = ""
 
-        if not TrackManager.gps_enabled():
-            self._warn(
-                "GPS mati. Nyalakan lokasi dulu, lalu tekan Start."
-            )
+        try:
+
+            if not TrackManager.has_permission():
+                TrackManager.ask_permission(
+                    self._after_permission
+                )
+                return
+
+            if not TrackManager.gps_enabled():
+                self._warn(
+                    "GPS mati. Nyalakan lokasi dulu, "
+                    "lalu tekan Start lagi."
+                )
+                return
+
+        except Exception as e:
+
+            print("[record] cek izin/GPS error:", repr(e))
+
+            self._warn("Gagal memeriksa izin atau GPS.")
             return
 
         self._begin()
 
     def _after_permission(self, granted):
 
+        # callback izin bisa datang dari thread lain -> pindah ke main thread
+        granted = bool(granted)
+
+        Clock.schedule_once(
+            lambda dt: self._permission_result(granted),
+            0
+        )
+
+    def _permission_result(self, granted):
+
         if granted:
-            self.on_start()
+            self.start_pressed()
         else:
-            self._warn(
-                "Izin lokasi diperlukan untuk merekam."
-            )
+            self._warn("Izin lokasi diperlukan untuk merekam.")
 
     def _begin(self):
 
-        app = MDApp.get_running_app()
+        record = self.record
 
-        record = app.root.ids.screen_manager.get_screen(
-            "Record"
-        )
-
-        if not TrackManager.start():
-            self._warn(
-                "Gagal menjalankan perekaman."
-            )
+        if record is None:
+            self._warn("Halaman Record tidak ditemukan.")
             return
 
+        # siapkan state & offset file SEBELUM service jalan,
+        # supaya titik pertama tidak terlewat
         record.start_timer()
+
+        try:
+            ok = TrackManager.start()
+
+        except Exception as e:
+
+            print("[record] TrackManager.start error:", repr(e))
+            ok = False
+
+        if not ok:
+
+            record.abort_timer()
+            self._warn("Gagal menjalankan perekaman.")
+            return
 
         self.started = True
         self.dismiss()
 
     def _warn(self, message):
-
-        from kivymd.uix.snackbar import (
-            MDSnackbar,
-            MDSnackbarText
-        )
-
-        MDSnackbar(
-            MDSnackbarText(text=message),
-            y=dp(24),
-            pos_hint={"center_x": 0.5},
-            size_hint_x=0.9,
-        ).open()
+        # pesan inline (tanpa Snackbar -> tanpa FBO ripple)
+        self.message = message
 
     def on_dismiss(self):
+
+        if self.record is not None:
+            self.record._modal = None
 
         if not self.started:
 
@@ -116,8 +142,7 @@ class RecordModal(ModalView):
 class TrackLine(MapLayer):
     """
     Optimasi:
-    - Line dipecah per CHUNK titik -> add_point hanya menyentuh <=150 titik,
-      bukan seluruh jalur (sebelumnya O(n) per titik, jadi O(n^2) total).
+    - Line dipecah per CHUNK titik -> add_point hanya menyentuh <=150 titik.
     - Titik yang terlalu dekat (dalam piksel) tidak digambar.
     - reposition() di-debounce, dan menggambar ulang dengan decimation.
     """
@@ -178,7 +203,6 @@ class TrackLine(MapLayer):
 
         pts = self._cur_pts
 
-        # lewati titik yang nyaris menumpuk
         if abs(x - pts[-2]) + abs(y - pts[-1]) < MIN_PX:
             return
 
@@ -186,7 +210,6 @@ class TrackLine(MapLayer):
         self._cur_line.points = pts
 
         if len(pts) >= CHUNK * 2:
-            # mulai Line baru, sambung dari titik terakhir
             self._open_line(pts[-2:])
 
     def break_line(self):
@@ -248,7 +271,6 @@ class TrackLine(MapLayer):
         self.canvas.clear()
 
     def reposition(self):
-        # dipanggil MapView berkali-kali saat geser/zoom -> debounce
         self._repos_trigger()
 
     def _do_reposition(self, *_):
@@ -290,7 +312,6 @@ class TrackLine(MapLayer):
                 pts.extend((x, y))
                 lx, ly = x, y
 
-            # pastikan titik paling akhir ikut tergambar
             if x is not None and (x, y) != (lx, ly):
                 pts.extend((x, y))
 
@@ -311,6 +332,9 @@ class Record(MDScreen):
 
     _clock = None
     _compass_clock = None
+    _compass_on = False
+
+    _modal = None
 
     _anim = None
     _target = None
@@ -321,9 +345,12 @@ class Record(MDScreen):
     _last_heading = None
     _last_status = ""
 
+    _stop_reset = None
+
     recording = BooleanProperty(False)
     paused = BooleanProperty(False)
     follow_heading = BooleanProperty(False)
+    stop_armed = BooleanProperty(False)
 
     started_at = 0
 
@@ -344,6 +371,7 @@ class Record(MDScreen):
         self.map_view = self.ids.map_view
         self.human_position = self.ids.human_position
         self.status = self.ids.status
+        self.timer_label = self.ids.timer
 
         self.queue = deque()
 
@@ -361,22 +389,15 @@ class Record(MDScreen):
             self.map_view.map_source.cache_dir = cache
 
         except Exception as e:
+            print("[record] cache_dir error:", repr(e))
 
-            print(
-                "[record] cache_dir error:",
-                repr(e)
-            )
-
-        # batasi zoom -> jumlah tile di RAM jauh berkurang
         try:
             self.map_view.map_source.max_zoom = MAX_ZOOM
             self.map_view.map_source.min_zoom = MIN_ZOOM
         except Exception as e:
             print("[record] zoom limit error:", repr(e))
 
-        self.map_view.bind(
-            zoom=self.update_marker_scale
-        )
+        self.map_view.bind(zoom=self.update_marker_scale)
 
         self.update_marker_scale(
             self.map_view,
@@ -394,13 +415,23 @@ class Record(MDScreen):
 
         else:
 
-            Factory.RecordModal().open()
+            self._open_modal()
 
     def on_leave(self):
 
         self._stop_compass()
         self.cancel_timers()
+        self._disarm_stop()
         self._flush()
+
+    def _open_modal(self):
+
+        # cegah modal ganda kalau on_enter terpanggil berulang
+        if self._modal is not None:
+            return
+
+        self._modal = RecordModal(record=self)
+        self._modal.open()
 
     # --------------------------------------------------
     # Compass
@@ -408,7 +439,14 @@ class Record(MDScreen):
 
     def _start_compass(self):
 
-        CompassManager.start()
+        if not self._compass_on:
+
+            try:
+                CompassManager.start()
+                self._compass_on = True
+
+            except Exception as e:
+                print("[record] compass start error:", repr(e))
 
         if self._compass_clock is None:
 
@@ -424,7 +462,15 @@ class Record(MDScreen):
             self._compass_clock.cancel()
             self._compass_clock = None
 
-        CompassManager.stop()
+        if COMPASS_STOP_ON_LEAVE and self._compass_on:
+
+            try:
+                CompassManager.stop()
+
+            except Exception as e:
+                print("[record] compass stop error:", repr(e))
+
+            self._compass_on = False
 
     def _update_compass(self, dt):
 
@@ -433,7 +479,6 @@ class Record(MDScreen):
         if heading is None:
             return
 
-        # abaikan getaran kecil -> hindari redraw canvas tiap 0.2 dtk
         if self._last_heading is not None:
 
             diff = (
@@ -456,15 +501,12 @@ class Record(MDScreen):
 
         self.follow_heading = not self.follow_heading
 
-        # paksa update heading berikutnya
         self._last_heading = None
 
         if self.follow_heading:
 
             if self.marker_pos:
-                self.map_view.center_on(
-                    *self.marker_pos
-                )
+                self.map_view.center_on(*self.marker_pos)
 
         else:
 
@@ -483,6 +525,10 @@ class Record(MDScreen):
             return []
 
         try:
+
+            # file dipotong/diganti -> mulai dari awal lagi
+            if os.path.getsize(path) < self._offset:
+                self._offset = 0
 
             with open(path, "rb") as file:
 
@@ -509,6 +555,9 @@ class Record(MDScreen):
             except ValueError:
                 continue
 
+            if not isinstance(data, dict):
+                continue
+
             if "ev" in data:
 
                 self.handle_event(data)
@@ -519,9 +568,7 @@ class Record(MDScreen):
                 lat = float(data["lat"])
                 lon = float(data["lon"])
 
-                timestamp = float(
-                    data.get("ts", 0)
-                )
+                timestamp = float(data.get("ts", 0))
 
                 sid = data.get("seg", 0)
 
@@ -537,19 +584,14 @@ class Record(MDScreen):
             if timestamp < self.started_at - 1:
                 continue
 
-            result.append(
-                (lat, lon, timestamp, sid)
-            )
+            result.append((lat, lon, timestamp, sid))
 
         return result
 
     def handle_event(self, data):
 
         try:
-
-            timestamp = float(
-                data.get("ts", time.time())
-            )
+            timestamp = float(data.get("ts", time.time()))
 
         except (ValueError, TypeError):
             return
@@ -589,9 +631,7 @@ class Record(MDScreen):
 
             while len(self.queue) > 4:
 
-                lat, lon, timestamp, sid = (
-                    self.queue.popleft()
-                )
+                lat, lon, timestamp, sid = self.queue.popleft()
 
                 self._commit(lat, lon, sid)
                 self.last_ts = timestamp
@@ -624,9 +664,7 @@ class Record(MDScreen):
             self._anim = None
             return
 
-        lat, lon, timestamp, sid = (
-            self.queue.popleft()
-        )
+        lat, lon, timestamp, sid = self.queue.popleft()
 
         if sid != self.cur_sid or self.marker_pos is None:
 
@@ -639,10 +677,7 @@ class Record(MDScreen):
 
                 self.centered = True
 
-                self.map_view.center_on(
-                    lat,
-                    lon
-                )
+                self.map_view.center_on(lat, lon)
 
             self._next()
             return
@@ -653,16 +688,12 @@ class Record(MDScreen):
             else timestamp - self.last_ts
         )
 
-        gap = max(
-            0.3,
-            min(6.0, gap)
-        ) / (1 + len(self.queue))
+        gap = max(0.3, min(6.0, gap)) / (1 + len(self.queue))
 
         self.last_ts = timestamp
 
         self._target = (lat, lon, sid)
 
-        # Interpolasi manual 15 fps, menggantikan kivy Animation 60 fps
         self._a_from = (
             self.human_position.lat,
             self.human_position.lon
@@ -746,18 +777,13 @@ class Record(MDScreen):
 
         while self.queue:
 
-            lat, lon, timestamp, sid = (
-                self.queue.popleft()
-            )
+            lat, lon, timestamp, sid = self.queue.popleft()
 
             self._commit(lat, lon, sid)
             self.last_ts = timestamp
 
         if self.marker_pos:
-
-            self.move_marker(
-                *self.marker_pos
-            )
+            self.move_marker(*self.marker_pos)
 
         self.ids.track_line.clear_tail()
 
@@ -766,11 +792,7 @@ class Record(MDScreen):
         self.human_position.lat = lat
         self.human_position.lon = lon
 
-        layer = getattr(
-            self.human_position,
-            "_layer",
-            None
-        )
+        layer = getattr(self.human_position, "_layer", None)
 
         if layer:
             layer.reposition()
@@ -783,22 +805,23 @@ class Record(MDScreen):
 
         paused_duration = (
             self.paused_total
-            + (
-                now - self.pause_start
-                if self.paused
-                else 0
-            )
+            + (now - self.pause_start if self.paused else 0)
         )
 
         seconds = int(
-            max(
-                0,
-                now - self.started_at - paused_duration
-            )
+            max(0, now - self.started_at - paused_duration)
         )
 
         hours, remaining = divmod(seconds, 3600)
         minutes, seconds = divmod(remaining, 60)
+
+        timer = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+        if self.paused:
+            timer += "  (jeda otomatis)"
+
+        if self.timer_label.text != timer:
+            self.timer_label.text = timer
 
         if self.marker_pos:
 
@@ -811,43 +834,19 @@ class Record(MDScreen):
 
             position = "Menunggu GPS..."
 
-        timer = (
-            f"{hours:02d}:"
-            f"{minutes:02d}:"
-            f"{seconds:02d}"
-        )
+        direction = CompassManager.label(CompassManager.heading())
 
-        if self.paused:
-            timer += "  (jeda otomatis)"
+        text = position + (f"\n{direction}" if direction else "")
 
-        direction = CompassManager.label(
-            CompassManager.heading()
-        )
-
-        text = (
-            f"{timer}\n{position}"
-            + (f"\n{direction}" if direction else "")
-        )
-
-        # jangan sentuh label kalau teks tidak berubah
         if text != self._last_status:
             self._last_status = text
             self.status.text = text
 
     def update_marker_scale(self, map_view, zoom):
 
-        size = max(
-            8,
-            min(
-                48,
-                24 * (2 ** (zoom - 14))
-            )
-        )
+        size = max(8, min(48, 24 * (2 ** (zoom - 14))))
 
-        self.human_position.size = (
-            size,
-            size
-        )
+        self.human_position.size = (size, size)
 
     # --------------------------------------------------
     # Recording controls
@@ -878,6 +877,9 @@ class Record(MDScreen):
         self._offset = 0
         self._last_status = ""
 
+        self.timer_label.text = "00:00:00"
+        self.status.text = "Menunggu GPS..."
+
         self.ids.track_line.clear()
 
         try:
@@ -890,21 +892,24 @@ class Record(MDScreen):
 
         except OSError as e:
 
-            print(
-                "[record] Track file error:",
-                repr(e)
-            )
+            print("[record] Track file error:", repr(e))
 
         self._schedule()
+
+    def abort_timer(self):
+        """Dipanggil kalau TrackManager.start() gagal."""
+
+        self.cancel_timers()
+        self._stop_anim(commit=False)
+
+        self.recording = False
+        self.marker_pos = None
 
     def _schedule(self):
 
         self.cancel_timers()
 
-        self._clock = Clock.schedule_interval(
-            self.tick,
-            1
-        )
+        self._clock = Clock.schedule_interval(self.tick, 1)
 
     def cancel_timers(self):
 
@@ -920,11 +925,7 @@ class Record(MDScreen):
         paused = self.paused_total
 
         if self.paused:
-
-            paused += max(
-                0,
-                now - self.pause_start
-            )
+            paused += max(0, now - self.pause_start)
 
         return HistoryManager.add(
             started_at=self.started_at,
@@ -933,19 +934,70 @@ class Record(MDScreen):
             segments=self.ids.track_line.segments
         )
 
+    # ---- STOP: tekan 2x dalam 3 detik biar tidak kepencet ----
+
+    def stop_pressed(self):
+
+        if not self.recording:
+            return
+
+        if not self.stop_armed:
+
+            self.stop_armed = True
+
+            if self._stop_reset:
+                self._stop_reset.cancel()
+
+            self._stop_reset = Clock.schedule_once(
+                self._disarm_stop,
+                STOP_CONFIRM_SECONDS
+            )
+            return
+
+        self._disarm_stop()
+        self.stop_tracking()
+
+    def _disarm_stop(self, *_):
+
+        self.stop_armed = False
+
+        if self._stop_reset:
+            self._stop_reset.cancel()
+            self._stop_reset = None
+
     def stop_tracking(self):
 
-        TrackManager.stop()
+        self._disarm_stop()
+
+        try:
+            TrackManager.stop()
+
+        except Exception as e:
+            print("[record] TrackManager.stop error:", repr(e))
 
         self.cancel_timers()
 
-        self.process_new_points()
-        self._flush()
+        saved = False
 
-        saved = self.save_history()
+        try:
 
-        self.recording = False
-        self.marker_pos = None
+            self.process_new_points()
+            self._flush()
+
+            saved = self.save_history()
+
+        except Exception as e:
+            print("[record] stop/save error:", repr(e))
+
+        finally:
+
+            # state selalu dibersihkan walau simpan gagal
+            self.recording = False
+            self.marker_pos = None
+            self.paused = False
+
+            if self.follow_heading:
+                self.toggle_follow()
 
         self.status.text = (
             "Perekaman disimpan ke riwayat"

@@ -4,3 +4,4 @@ __pycache__/
 .buildozer/
 bin/
 .vscode/
+platform-tools/

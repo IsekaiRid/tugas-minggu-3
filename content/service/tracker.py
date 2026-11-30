@@ -25,12 +25,12 @@ PROCESS_NOISE = 3.0
 GAP_BREAK = 15.0
 PAUSE_AFTER = 8.0
 
-# Watchdog: restart registrasi GPS kalau tidak ada fix valid.
-WATCHDOG_STALE = 30.0        # setelah sudah pernah dapat fix
-WATCHDOG_FIRST_FIX = 90.0    # menunggu fix pertama (cold start bisa lama)
+WATCHDOG_STALE = 30.0
+WATCHDOG_FIRST_FIX = 90.0
 
-GPS_INTERVAL_MS = 1500
-USE_WAKELOCK = False
+INTERVAL_MS = 1500
+MIN_INTERVAL_MS = 1000
+MIN_DISTANCE_METERS = 2.0
 
 
 class Pipeline:
@@ -67,8 +67,6 @@ class Pipeline:
         if acc > MAX_ACCURACY:
             return False
 
-        # Fix valid sudah diterima meskipun nantinya tidak perlu
-        # disimpan karena pergerakannya terlalu kecil.
         if self.var < 0:
             self._new_segment(lat, lon, acc, t)
             return True
@@ -178,31 +176,11 @@ class Pipeline:
 
 
 def run_android():
-    from jnius import autoclass, PythonJavaClass, java_method
+    from jnius import autoclass, cast, PythonJavaClass, java_method
 
-    PythonService = autoclass(
-        "org.kivy.android.PythonService"
-    )
-
+    PythonService = autoclass("org.kivy.android.PythonService")
     Looper = autoclass("android.os.Looper")
-
     Context = autoclass("android.content.Context")
-
-    LocationServices = autoclass(
-        "com.google.android.gms.location.LocationServices"
-    )
-
-    LocationRequestBuilder = autoclass(
-        "com.google.android.gms.location.LocationRequest$Builder"
-    )
-
-    GoogleApiAvailability = autoclass(
-        "com.google.android.gms.common.GoogleApiAvailability"
-    )
-
-    Priority = autoclass(
-        "com.google.android.gms.location.Priority"
-    )
 
     service = PythonService.mService
 
@@ -216,76 +194,54 @@ def run_android():
     looper = Looper.myLooper()
 
     pipeline = Pipeline()
-
     stop_event = threading.Event()
+    started_at = time.time()
 
-    client = LocationServices.getFusedLocationProviderClient(
-        service
-    )
+    state = {"mode": None, "client": None, "lm": None}
 
-    # GPS configuration
-    INTERVAL_MS = 1500
-    MIN_INTERVAL_MS = 1000
-    MIN_DISTANCE_METERS = 2.0
+    # ---------- penanganan lokasi (dipakai Fused & fallback) ----------
 
-    request = (
-        LocationRequestBuilder(
-            Priority.PRIORITY_HIGH_ACCURACY,
-            INTERVAL_MS
-        )
-        .setMinUpdateIntervalMillis(MIN_INTERVAL_MS)
-        .setMinUpdateDistanceMeters(MIN_DISTANCE_METERS)
-        .setWaitForAccurateLocation(False)
-        .build()
-    )
+    def handle_location(location):
 
-    class LocationListener(PythonJavaClass):
+        if stop_event.is_set():
+            return
+
+        try:
+            lat = location.getLatitude()
+            lon = location.getLongitude()
+
+            accuracy = (
+                location.getAccuracy()
+                if location.hasAccuracy()
+                else 0.0
+            )
+
+            timestamp = location.getTime() / 1000.0
+
+            pipeline.last_fix = time.time()
+            pipeline.feed(lat, lon, accuracy, timestamp)
+
+        except Exception as e:
+            print("[tracker] Location callback error:", repr(e))
+
+    # ---------- listener Fused (Google Play Services) ----------
+
+    class FusedListener(PythonJavaClass):
 
         __javainterfaces__ = [
             "com/google/android/gms/location/LocationListener"
         ]
-
         __javacontext__ = "app"
 
         @java_method("(Landroid/location/Location;)V")
         def onLocationChanged(self, location):
-
-            if stop_event.is_set():
-                return
-
-            try:
-                lat = location.getLatitude()
-                lon = location.getLongitude()
-
-                accuracy = (
-                    location.getAccuracy()
-                    if location.hasAccuracy()
-                    else 0.0
-                )
-
-                timestamp = location.getTime() / 1000.0
-
-                pipeline.feed(
-                    lat,
-                    lon,
-                    accuracy,
-                    timestamp
-                )
-
-                pipeline.last_fix = time.time()
-
-            except Exception as e:
-                print(
-                    "[tracker] Location callback error:",
-                    repr(e)
-                )
+            handle_location(location)
 
     class SuccessListener(PythonJavaClass):
 
         __javainterfaces__ = [
             "com/google/android/gms/tasks/OnSuccessListener"
         ]
-
         __javacontext__ = "app"
 
         @java_method("(Ljava/lang/Object;)V")
@@ -297,77 +253,169 @@ def run_android():
         __javainterfaces__ = [
             "com/google/android/gms/tasks/OnFailureListener"
         ]
-
         __javacontext__ = "app"
 
         @java_method("(Ljava/lang/Exception;)V")
         def onFailure(self, error):
-            print(
-                "[tracker] Fused registration failed:",
-                error
-            )
+            print("[tracker] Fused registration failed:", error)
 
-    listener = LocationListener()
+    # ---------- listener fallback (android.location) ----------
+
+    class PlatformListener(PythonJavaClass):
+
+        __javainterfaces__ = ["android/location/LocationListener"]
+        __javacontext__ = "app"
+
+        @java_method("(Landroid/location/Location;)V")
+        def onLocationChanged(self, location):
+            handle_location(location)
+
+        @java_method("(Ljava/lang/String;ILandroid/os/Bundle;)V")
+        def onStatusChanged(self, provider, status, extras):
+            pass
+
+        @java_method("(Ljava/lang/String;)V")
+        def onProviderEnabled(self, provider):
+            pass
+
+        @java_method("(Ljava/lang/String;)V")
+        def onProviderDisabled(self, provider):
+            pass
+
+    fused_listener = FusedListener()
     success = SuccessListener()
     failure = FailureListener()
+    platform_listener = PlatformListener()
 
-    registered = False
+    # ---------- registrasi ----------
 
-    try:
+    def register_fused():
+        LocationServices = autoclass(
+            "com.google.android.gms.location.LocationServices"
+        )
+        RequestBuilder = autoclass(
+            "com.google.android.gms.location.LocationRequest$Builder"
+        )
+        GoogleApiAvailability = autoclass(
+            "com.google.android.gms.common.GoogleApiAvailability"
+        )
+        Priority = autoclass("com.google.android.gms.location.Priority")
 
         availability = (
-            GoogleApiAvailability
-            .getInstance()
+            GoogleApiAvailability.getInstance()
             .isGooglePlayServicesAvailable(service)
         )
 
         if availability != 0:
-            print(
-                "[tracker] Google Play Services unavailable:",
-                availability
-            )
-            return
+            print("[tracker] Play Services unavailable:", availability)
+            return False
 
-        task = client.requestLocationUpdates(
-            request,
-            listener,
-            looper
+        request = (
+            RequestBuilder(Priority.PRIORITY_HIGH_ACCURACY, INTERVAL_MS)
+            .setMinUpdateIntervalMillis(MIN_INTERVAL_MS)
+            .setMinUpdateDistanceMeters(MIN_DISTANCE_METERS)
+            .setWaitForAccurateLocation(False)
+            .build()
+        )
+
+        if state["client"] is None:
+            state["client"] = (
+                LocationServices.getFusedLocationProviderClient(service)
+            )
+
+        task = state["client"].requestLocationUpdates(
+            request, fused_listener, looper
         )
 
         task.addOnSuccessListener(success)
         task.addOnFailureListener(failure)
 
-        registered = True
-
+        state["mode"] = "fused"
         print("[tracker] Fused GPS running")
+        return True
+
+    def register_platform():
+        LocationManager = autoclass("android.location.LocationManager")
+
+        lm = cast(
+            "android.location.LocationManager",
+            service.getSystemService(Context.LOCATION_SERVICE)
+        )
+
+        state["lm"] = lm
+
+        # 5 argumen: (String, long, float, LocationListener, Looper)
+        lm.requestLocationUpdates(
+            LocationManager.GPS_PROVIDER,
+            INTERVAL_MS,
+            float(MIN_DISTANCE_METERS),
+            platform_listener,
+            looper
+        )
+
+        state["mode"] = "platform"
+        print("[tracker] LocationManager GPS running (fallback)")
+        return True
+
+    def unregister():
+        try:
+            if state["mode"] == "fused":
+                state["client"].removeLocationUpdates(fused_listener)
+
+            elif state["mode"] == "platform":
+                state["lm"].removeUpdates(platform_listener)
+
+        except Exception as e:
+            print("[tracker] Remove location error:", repr(e))
+
+        state["mode"] = None
+
+    def register():
+        try:
+            if register_fused():
+                return True
+        except Exception as e:
+            print("[tracker] Fused error:", repr(e))
+
+        try:
+            return register_platform()
+        except Exception as e:
+            print("[tracker] Platform error:", repr(e))
+            return False
+
+    # ---------- watchdog ----------
+
+    def watchdog():
+        while not stop_event.wait(5.0):
+
+            last = pipeline.last_fix or started_at
+            limit = WATCHDOG_STALE if pipeline.last_fix else WATCHDOG_FIRST_FIX
+
+            if time.time() - last > limit:
+                print("[tracker] watchdog: tidak ada fix, daftar ulang GPS")
+
+                unregister()
+                register()
+
+                pipeline.last_fix = time.time()
+
+    # ---------- jalan ----------
+
+    try:
+        if not register():
+            print("[tracker] Gagal mendaftarkan GPS")
+            return
+
+        threading.Thread(target=watchdog, daemon=True).start()
 
         Looper.loop()
 
     except Exception as e:
-
-        print(
-            "[tracker] Android tracker error:",
-            repr(e)
-        )
+        print("[tracker] Android tracker error:", repr(e))
 
     finally:
-
         stop_event.set()
-
-        if registered:
-            try:
-                client.removeLocationUpdates(
-                    listener
-                )
-
-                print("[tracker] Fused GPS removed")
-
-            except Exception as e:
-                print(
-                    "[tracker] Remove location error:",
-                    repr(e)
-                )
-
+        unregister()
         print("[tracker] Service stopped")
 
 
@@ -384,10 +432,7 @@ def run_desktop():
     import random
 
     if "--watch-parent" in sys.argv:
-        threading.Thread(
-            target=watch_parent,
-            daemon=True
-        ).start()
+        threading.Thread(target=watch_parent, daemon=True).start()
 
     print("[tracker] bukan Android, simulasi jalan kaki")
 

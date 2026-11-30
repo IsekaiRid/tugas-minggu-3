@@ -1,85 +1,182 @@
 import math
+import threading
+
 from kivy.utils import platform
 
-_heading = None   # derajat, 0 = utara, searah jarum jam
-_manager = None
-_listener = None
-_sensor = None
+_DIRS = (
+    "Utara", "Timur Laut", "Timur", "Tenggara",
+    "Selatan", "Barat Daya", "Barat", "Barat Laut",
+)
 
-if platform == "android":
-    from jnius import autoclass, cast, PythonJavaClass, java_method
-
-    class _Listener(PythonJavaClass):
-        __javainterfaces__ = ["android/hardware/SensorEventListener"]
-        __javacontext__ = "app"
-
-        @java_method("(Landroid/hardware/SensorEvent;)V")
-        def onSensorChanged(self, event):
-            global _heading
-            v = list(event.values)
-            if len(v) < 3:
-                return
-            x, y, z = v[0], v[1], v[2]
-            w = v[3] if len(v) > 3 else math.sqrt(max(0.0, 1 - x*x - y*y - z*z))
-
-            # elemen matriks rotasi dari quaternion -> azimuth (ponsel datar)
-            r1 = 2 * (x * y - z * w)
-            r4 = 1 - 2 * (x * x + z * z)
-            az = math.degrees(math.atan2(r1, r4)) % 360
-
-            if _heading is None:
-                _heading = az
-            else:
-                # low-pass filter melingkar (hindari lompatan 359 -> 0)
-                d = (az - _heading + 540) % 360 - 180
-                _heading = (_heading + 0.15 * d) % 360
-
-        @java_method("(Landroid/hardware/Sensor;I)V")
-        def onAccuracyChanged(self, sensor, accuracy):
-            pass
+SMOOTH = 0.25  # 0..1, makin kecil makin halus
 
 
 class CompassManager:
-    @staticmethod
-    def start():
-        global _manager, _listener, _sensor
-        if platform != "android" or _listener is not None:
+
+    _lock = threading.Lock()
+
+    _sm = None
+    _sensor = None
+    _listener = None
+    _running = False
+
+    _sin = 0.0
+    _cos = 0.0
+    _has_value = False
+
+    # ------------------------------------------------------------
+
+    @classmethod
+    def _make_listener(cls):
+        from jnius import PythonJavaClass, java_method
+
+        class _Listener(PythonJavaClass):
+
+            __javainterfaces__ = [
+                "android/hardware/SensorEventListener"
+            ]
+            __javacontext__ = "app"
+
+            @java_method("(Landroid/hardware/SensorEvent;)V")
+            def onSensorChanged(self, event):
+                try:
+                    cls._on_values(list(event.values))
+                except Exception as e:
+                    print("[compass] callback error:", repr(e))
+
+            @java_method("(Landroid/hardware/Sensor;I)V")
+            def onAccuracyChanged(self, sensor, accuracy):
+                pass
+
+        return _Listener()
+
+    @classmethod
+    def _on_values(cls, v):
+
+        if len(v) < 3:
             return
-        try:
-            Context = autoclass("android.content.Context")
-            Sensor = autoclass("android.hardware.Sensor")
-            PythonActivity = autoclass("org.kivy.android.PythonActivity")
-            activity = PythonActivity.mActivity
-            _manager = cast("android.hardware.SensorManager",
-                            activity.getSystemService(Context.SENSOR_SERVICE))
-            _sensor = _manager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-            if _sensor is None:
-                print("[compass] sensor tidak tersedia")
+
+        x, y, z = v[0], v[1], v[2]
+
+        w = (
+            v[3] if len(v) > 3
+            else math.sqrt(max(0.0, 1.0 - x * x - y * y - z * z))
+        )
+
+        # elemen rotation matrix (device -> dunia: x=timur, y=utara, z=atas)
+        r01 = 2 * (x * y - z * w)
+        r11 = 1 - 2 * (x * x + z * z)
+        r21 = 2 * (y * z + x * w)
+
+        if abs(r21) < 0.7:
+            # HP rebah / agak miring: pakai sumbu atas HP
+            azimuth = math.atan2(r01, r11)
+        else:
+            # HP ditegakkan: pakai arah kamera belakang (-z)
+            r02 = 2 * (x * z + y * w)
+            r12 = 2 * (y * z - x * w)
+            azimuth = math.atan2(-r02, -r12)
+
+        # low-pass pada sin/cos supaya tidak loncat di 359 -> 0
+        if not cls._has_value:
+            cls._sin = math.sin(azimuth)
+            cls._cos = math.cos(azimuth)
+            cls._has_value = True
+        else:
+            cls._sin += SMOOTH * (math.sin(azimuth) - cls._sin)
+            cls._cos += SMOOTH * (math.cos(azimuth) - cls._cos)
+
+    # ------------------------------------------------------------
+
+    @classmethod
+    def start(cls):
+
+        if platform != "android":
+            return
+
+        with cls._lock:
+
+            if cls._running:
                 return
-            _listener = _Listener()
-            _manager.registerListener(_listener, _sensor, 60000)  # ~60 ms
-        except Exception as e:
-            print("[compass] gagal start:", e)
-            _listener = None
+
+            try:
+                from android import mActivity
+                from jnius import autoclass, cast
+
+                Context = autoclass("android.content.Context")
+                Sensor = autoclass("android.hardware.Sensor")
+                SensorManager = autoclass(
+                    "android.hardware.SensorManager"
+                )
+
+                sm = cast(
+                    "android.hardware.SensorManager",
+                    mActivity.getSystemService(Context.SENSOR_SERVICE)
+                )
+
+                sensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+
+                if sensor is None:
+                    print("[compass] sensor rotation vector tidak ada")
+                    return
+
+                listener = cls._make_listener()
+
+                # 3 argumen: (SensorEventListener, Sensor, int)
+                ok = sm.registerListener(
+                    listener,
+                    sensor,
+                    SensorManager.SENSOR_DELAY_UI
+                )
+
+                if not ok:
+                    print("[compass] registerListener gagal")
+                    return
+
+                cls._sm = sm
+                cls._sensor = sensor
+                cls._listener = listener  # wajib disimpan agar tidak di-GC
+                cls._running = True
+
+            except Exception as e:
+                print("[compass] start error:", repr(e))
+
+    @classmethod
+    def stop(cls):
+
+        with cls._lock:
+
+            if not cls._running:
+                return
+
+            sm, sensor, listener = cls._sm, cls._sensor, cls._listener
+
+            cls._running = False
+            cls._sm = cls._sensor = cls._listener = None
+            cls._has_value = False
+
+            try:
+                # SELALU 2 argumen. Versi 1 argumen memilih overload
+                # SensorListener (deprecated) -> JNI abort / SIGABRT.
+                sm.unregisterListener(listener, sensor)
+
+            except Exception as e:
+                print("[compass] stop error:", repr(e))
+
+    # ------------------------------------------------------------
+
+    @classmethod
+    def heading(cls):
+
+        if not cls._has_value:
+            return None
+
+        return (math.degrees(math.atan2(cls._sin, cls._cos)) + 360) % 360
 
     @staticmethod
-    def stop():
-        global _listener, _heading
-        try:
-            if _manager and _listener:
-                _manager.unregisterListener(_listener)
-        except Exception as e:
-            print("[compass] gagal stop:", e)
-        _listener = None
-        _heading = None
+    def label(heading):
 
-    @staticmethod
-    def heading():
-        return _heading
-
-    @staticmethod
-    def label(h):
-        if h is None:
+        if heading is None:
             return ""
-        arah = ["U", "TL", "T", "TG", "S", "BD", "B", "BL"]
-        return f"{arah[int((h + 22.5) // 45) % 8]} {int(h)}°"
+
+        return _DIRS[int((heading + 22.5) // 45) % 8]
