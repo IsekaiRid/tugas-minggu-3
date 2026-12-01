@@ -4,7 +4,8 @@ from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.lang import Builder
 from kivy.metrics import dp, sp
-from kivy.properties import NumericProperty
+from kivy.properties import NumericProperty, StringProperty
+from kivy.uix.anchorlayout import AnchorLayout
 from kivy.uix.label import Label
 from kivy.uix.modalview import ModalView
 from kivy.uix.widget import Widget
@@ -121,13 +122,35 @@ class Sheet(ModalView):
             self.padding = [0, dp(40), 0, 0]
 
 
+class IconBadge(AnchorLayout):
+    icon = StringProperty("")
+    bg = StringProperty("#F5EBDD")
+    fg = StringProperty("#D87945")
+    radius = NumericProperty(16)
+    icon_size = NumericProperty(24)
+
+
+class StatCard(MDBoxLayout):
+    icon = StringProperty("")
+    caption = StringProperty("")
+    text = StringProperty("-")
+    hint = StringProperty("Body attribute")
+
+
+class InfoRow(MDBoxLayout):
+    icon = StringProperty("")
+    text = StringProperty("")
+
+
 class Profile(MDScreen):
 
     # margin kiri-kanan konten, dihitung di page.kv
     side_pad = NumericProperty(0)
 
-    _sheet = None
-    _crash_entries = ()
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._sheet = None
+        self._crash_entries = ()
 
     def on_enter(self, *args):
         self.load_profile()

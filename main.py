@@ -6,6 +6,14 @@ import traceback
 import time
 import faulthandler
 
+# Batasi FPS: harus sebelum kivy.core.window / widget di-import.
+from kivy.config import Config
+
+Config.set("graphics", "maxfps", "30")   # coba 20-30
+
+# Set False kalau sudah selesai debugging performa
+PERF_DEBUG = True
+
 _FAULT_STREAM = None   # harus tetap terbuka selama app hidup
 _CLEAN_EXIT = False
 
@@ -175,12 +183,23 @@ def _start():
             self.fine_location_granted = False
             self.notification_permission_granted = False
 
+            self.perf = None
+
         def build(self):
             self.theme_cls.theme_style = "Light"
             return Manager()
 
         def on_start(self):
             _save_crash("[APP] on_start " + _stamp())
+
+            if PERF_DEBUG:
+                try:
+                    from content.service.perf_monitor import PerfMonitor
+
+                    self.perf = PerfMonitor(_save_crash, _FAULT_STREAM)
+                    self.perf.start()
+                except Exception:
+                    _save_crash("[PERF START ERROR]\n" + traceback.format_exc())
 
             if platform != "android":
                 Clock.schedule_once(
@@ -242,16 +261,48 @@ def _start():
             except Exception:
                 _save_crash("[PERMISSION CALLBACK ERROR]\n" + traceback.format_exc())
 
+        def _record_screen(self):
+            try:
+                # sesuaikan nama screen kalau berbeda
+                return self.root.ids.screen_manager.get_screen("Record")
+            except Exception:
+                return None
+
         def on_pause(self):
             _save_crash("[APP] on_pause " + _stamp())
+
+            if self.perf:
+                self.perf.pause()
+
+            rec = self._record_screen()
+            if rec is not None:
+                try:
+                    rec.suspend_ui()
+                except Exception:
+                    _save_crash("[SUSPEND ERROR]\n" + traceback.format_exc())
+
             return True
 
         def on_resume(self):
             _save_crash("[APP] on_resume " + _stamp())
 
+            if self.perf:
+                self.perf.resume()
+
+            rec = self._record_screen()
+            if rec is not None:
+                try:
+                    rec.resume_ui()
+                except Exception:
+                    _save_crash("[RESUME ERROR]\n" + traceback.format_exc())
+
         def on_stop(self):
             global _CLEAN_EXIT
             _CLEAN_EXIT = True
+
+            if self.perf:
+                self.perf.stop()
+
             _save_crash("[CLEAN EXIT] " + _stamp())
 
     MainApp().run()

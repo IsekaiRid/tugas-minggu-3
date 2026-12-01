@@ -5,7 +5,7 @@ if platform != "android":
     Config.set('graphics', 'width', '360')
     Config.set('graphics', 'height', '640')
     Config.set('graphics', 'resizable', '0')
-    Config.set('graphics', 'maxfps', '30')
+    Config.set('graphics', 'maxfps', '60')
 
 from kivy.core.window import Window
 

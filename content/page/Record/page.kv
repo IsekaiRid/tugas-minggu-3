@@ -73,13 +73,15 @@
                 lat: -6.9175
                 lon: 107.6191
 
-    # ---------- kartu status (kiri atas) ----------
+    # Kolom kanan: kompas (atas) + tombol follow (bawah), sejajar tengah.
+    # Kartu status di kiri, lebarnya dihitung dari lebar kolom kanan.
+
     MDBoxLayout:
         id: status_card
         orientation: "vertical"
         adaptive_height: True
         size_hint_x: None
-        width: root.width - dp(56) - dp(36)
+        width: root.width - follow_btn.width - dp(36)
         x: dp(12)
         y: root.height - self.height - dp(40)
         padding: dp(12), dp(8)
@@ -93,6 +95,8 @@
             font_style: "Title"
             role: "large"
             halign: "left"
+            shorten: True
+            shorten_from: "right"
             adaptive_height: True
 
         MDLabel:
@@ -104,26 +108,26 @@
             theme_text_color: "Secondary"
             adaptive_height: True
 
-    # ---------- kompas (kanan atas) ----------
     CompassView:
         id: compass
-        x: root.width - self.width - dp(12)
+        center_x: follow_btn.center_x
         y: root.height - self.height - dp(40)
 
-    # ---------- toggle heading-up (di bawah kompas) ----------
     MDButton:
         id: follow_btn
         style: "filled"
         theme_bg_color: "Custom"
         md_bg_color: "#FF6822" if root.follow_heading else "#9E9E9E"
+        size_hint_x: None
+        width: dp(120)
         x: root.width - self.width - dp(12)
         y: compass.y - self.height - dp(12)
         on_release: root.toggle_follow()
 
         MDButtonText:
             text: "Heading-up" if root.follow_heading else "North-up"
+            pos_hint: {"center_x": .5, "center_y": .5}
 
-    # ---------- tombol STOP (tekan 2x) ----------
     MDButton:
         id: stop_btn
         style: "filled"
@@ -173,7 +177,6 @@
             theme_text_color: "Secondary"
             adaptive_height: True
 
-        # pengganti Snackbar: pesan error inline
         MDLabel:
             id: message
             text: root.message

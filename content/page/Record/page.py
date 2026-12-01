@@ -4,7 +4,7 @@ import time
 from collections import deque
 
 from kivy.clock import Clock
-from kivy.graphics import Color, Line
+from kivy.graphics import Color, Line, PopMatrix, PushMatrix, Translate
 from kivy.lang import Builder
 from kivy.properties import BooleanProperty, ObjectProperty, StringProperty
 from kivy.uix.modalview import ModalView
@@ -18,6 +18,7 @@ from content.util.paths import Paths
 from content.service.track_manager import TrackManager
 from content.service.history_manager import HistoryManager
 from content.service.compass_manager import CompassManager
+from content.service.perf_monitor import timed
 
 
 LIVE_FILE = Paths.TRACK
@@ -28,9 +29,10 @@ ORANGE = (1, 0.4, 0.13, 1)
 CHUNK = 150
 MIN_PX = 3
 REPOSITION_DELAY = 0.15
-ANIM_FPS = 15
-COMPASS_HZ = 5
-COMPASS_MIN_DELTA = 3
+ANIM_FPS = 5
+COMPASS_HZ = 3
+COMPASS_MIN_DELTA = 6
+TAIL_UPDATE_INTERVAL = 0.4
 MAX_ZOOM = 17
 MIN_ZOOM = 10
 
@@ -144,7 +146,8 @@ class TrackLine(MapLayer):
     Optimasi:
     - Line dipecah per CHUNK titik -> add_point hanya menyentuh <=150 titik.
     - Titik yang terlalu dekat (dalam piksel) tidak digambar.
-    - reposition() di-debounce, dan menggambar ulang dengan decimation.
+    - Peta hanya bergeser -> cukup ubah Translate (O(1)), tanpa rebuild.
+    - Rebuild penuh (di-debounce) hanya saat zoom/skala berubah.
     """
 
     def __init__(self, **kwargs):
@@ -158,12 +161,45 @@ class TrackLine(MapLayer):
         self.tail_line = None
         self.tail_pos = None
 
+        # Translate di canvas.before/after (tidak terhapus oleh canvas.clear())
+        with self.canvas.before:
+            PushMatrix()
+            self._trans = Translate(0, 0)
+
+        with self.canvas.after:
+            PopMatrix()
+
+        self._anchor = None       # (lat, lon) titik jangkar
+        self._anchor_ls = None    # posisi jangkar di "line space"
+        self._built_key = None    # (zoom, scale) saat jalur terakhir dibangun
+
         self._repos_trigger = Clock.create_trigger(
             self._do_reposition,
             REPOSITION_DELAY
         )
 
     # ---------- helper ----------
+
+    def _xy(self, lat, lon):
+        """Koordinat window dikurangi translate saat ini = line space."""
+        mv = self.parent
+
+        x, y = mv.get_window_xy_from(lat, lon, mv.zoom)
+
+        return x - self._trans.x, y - self._trans.y
+
+    def _key(self):
+        mv = self.parent
+
+        return (mv.zoom, round(getattr(mv, "_scale", 1.0), 3))
+
+    def _first_point(self):
+
+        for segment in self.segments:
+            if segment:
+                return segment[0]
+
+        return None
 
     def _open_line(self, points):
 
@@ -191,11 +227,14 @@ class TrackLine(MapLayer):
         if mapview is None:
             return
 
-        x, y = mapview.get_window_xy_from(
-            lat,
-            lon,
-            mapview.zoom
-        )
+        if self._anchor is None:
+
+            self._anchor = (lat, lon)
+            self._trans.xy = (0, 0)
+            self._anchor_ls = self._xy(lat, lon)
+            self._built_key = self._key()
+
+        x, y = self._xy(lat, lon)
 
         if self._cur_line is None:
             self._open_line([x, y])
@@ -227,7 +266,7 @@ class TrackLine(MapLayer):
         mapview = self.parent
         segment = self.segments[-1]
 
-        if mapview is None or not segment:
+        if mapview is None or not segment or self._anchor is None:
             return
 
         self.tail_pos = (lat, lon)
@@ -243,11 +282,8 @@ class TrackLine(MapLayer):
                     joint="round"
                 )
 
-        zoom = mapview.zoom
-        get_xy = mapview.get_window_xy_from
-
-        ax, ay = get_xy(segment[-1][0], segment[-1][1], zoom)
-        bx, by = get_xy(lat, lon, zoom)
+        ax, ay = self._xy(*segment[-1])
+        bx, by = self._xy(lat, lon)
 
         self.tail_line.points = [ax, ay, bx, by]
 
@@ -268,11 +304,43 @@ class TrackLine(MapLayer):
         self.tail_line = None
         self.tail_pos = None
 
+        self._anchor = None
+        self._anchor_ls = None
+        self._built_key = None
+        self._trans.xy = (0, 0)
+
         self.canvas.clear()
 
     def reposition(self):
-        self._repos_trigger()
 
+        mv = self.parent
+
+        if mv is None:
+            return
+
+        if self._anchor is None:
+
+            # belum ada jangkar (titik datang sebelum layer terpasang)
+            if self._first_point() is not None:
+                self._repos_trigger()
+
+            return
+
+        if self._built_key == self._key():
+
+            # hanya geser -> murah, langsung
+            ax, ay = mv.get_window_xy_from(*self._anchor, mv.zoom)
+
+            self._trans.xy = (
+                ax - self._anchor_ls[0],
+                ay - self._anchor_ls[1]
+            )
+
+        else:
+            # zoom/skala berubah -> rebuild (di-debounce)
+            self._repos_trigger()
+
+    @timed(30)
     def _do_reposition(self, *_):
 
         mapview = self.parent
@@ -280,14 +348,26 @@ class TrackLine(MapLayer):
         if mapview is None:
             return
 
+        if self._anchor is None:
+
+            first = self._first_point()
+
+            if first is None:
+                return
+
+            self._anchor = first
+
         self.canvas.clear()
 
         self._cur_line = None
         self._cur_pts = []
         self.tail_line = None
 
-        zoom = mapview.zoom
-        get_xy = mapview.get_window_xy_from
+        # reset translate, jadikan posisi sekarang sebagai basis baru
+        self._trans.xy = (0, 0)
+        self._anchor_ls = self._xy(*self._anchor)
+        self._built_key = self._key()
+
         step = CHUNK * 2
 
         for segment in self.segments:
@@ -301,7 +381,7 @@ class TrackLine(MapLayer):
 
             for lat, lon in segment:
 
-                x, y = get_xy(lat, lon, zoom)
+                x, y = self._xy(lat, lon)
 
                 if (
                     lx is not None
@@ -330,23 +410,6 @@ class TrackLine(MapLayer):
 
 class Record(MDScreen):
 
-    _clock = None
-    _compass_clock = None
-    _compass_on = False
-
-    _modal = None
-
-    _anim = None
-    _target = None
-    _a_from = None
-    _a_dur = 1.0
-    _a_t0 = 0.0
-
-    _last_heading = None
-    _last_status = ""
-
-    _stop_reset = None
-
     recording = BooleanProperty(False)
     paused = BooleanProperty(False)
     follow_heading = BooleanProperty(False)
@@ -365,6 +428,38 @@ class Record(MDScreen):
     last_ts = None
 
     _offset = 0
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+
+        # State runtime harus per-instance, bukan dibagi antar layar.
+        self._clock = None
+        self._compass_clock = None
+        self._compass_on = False
+        self._modal = None
+
+        self._anim = None
+        self._target = None
+        self._a_from = None
+        self._a_dur = 1.0
+        self._a_t0 = 0.0
+
+        self._last_heading = None
+        self._last_status = ""
+        self._stop_reset = None
+
+        self.started_at = 0
+        self.marker_pos = None
+        self.cur_sid = None
+        self.centered = False
+        self.pause_start = 0
+        self.paused_total = 0
+        self.last_ts = None
+        self._offset = 0
+
+        self.queue = deque()
+        self._last_follow_update = 0.0
+        self._last_tail_update = 0.0
 
     def on_kv_post(self, base_widget):
 
@@ -422,7 +517,35 @@ class Record(MDScreen):
         self._stop_compass()
         self.cancel_timers()
         self._disarm_stop()
-        self._flush()
+        if hasattr(self, "ids") and "track_line" in self.ids:
+            self._flush()
+
+    # --------------------------------------------------
+    # Background / foreground (service tetap merekam)
+    # --------------------------------------------------
+
+    def suspend_ui(self):
+        """App ke background: hentikan semua kerja UI."""
+
+        self._stop_compass()
+        self._stop_anim()
+        self.cancel_timers()
+        self._disarm_stop()
+
+    def resume_ui(self):
+        """App kembali: lanjutkan UI, titik yang menumpuk di-commit sekaligus."""
+
+        manager = self.manager
+
+        if manager is None or manager.current != self.name:
+            return
+
+        self._start_compass()
+
+        if self.recording:
+
+            self._schedule()
+            self.tick(0)
 
     def _open_modal(self):
 
@@ -472,6 +595,7 @@ class Record(MDScreen):
 
             self._compass_on = False
 
+    @timed(8)
     def _update_compass(self, dt):
 
         heading = CompassManager.heading()
@@ -493,7 +617,6 @@ class Record(MDScreen):
         self.ids.compass.angle = heading
 
         if self.follow_heading:
-
             self.map_view.bearing = heading
             self.human_position.rot = -heading
 
@@ -693,6 +816,7 @@ class Record(MDScreen):
         self.last_ts = timestamp
 
         self._target = (lat, lon, sid)
+        self._last_tail_update = 0.0
 
         self._a_from = (
             self.human_position.lat,
@@ -706,6 +830,7 @@ class Record(MDScreen):
             1 / ANIM_FPS
         )
 
+    @timed(8)
     def _anim_step(self, dt):
 
         if self._target is None:
@@ -724,9 +849,9 @@ class Record(MDScreen):
 
         self.move_marker(lat, lon)
 
-        if self.follow_heading:
+        now = time.monotonic()
 
-            now = time.monotonic()
+        if self.follow_heading:
 
             if now - self._last_follow_update >= 0.2:
 
@@ -734,7 +859,12 @@ class Record(MDScreen):
 
                 self.map_view.center_on(lat, lon)
 
-        self.ids.track_line.set_tail(lat, lon)
+        if (
+            now - self._last_tail_update >= TAIL_UPDATE_INTERVAL
+            or progress >= 1.0
+        ):
+            self._last_tail_update = now
+            self.ids.track_line.set_tail(lat, lon)
 
         if progress >= 1.0:
 
@@ -792,11 +922,7 @@ class Record(MDScreen):
         self.human_position.lat = lat
         self.human_position.lon = lon
 
-        layer = getattr(self.human_position, "_layer", None)
-
-        if layer:
-            layer.reposition()
-
+    @timed(8)
     def tick(self, dt):
 
         self.process_new_points()

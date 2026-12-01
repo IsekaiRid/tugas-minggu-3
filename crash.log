@@ -18,3 +18,368 @@
 ===== 2026-12-01 06:23:40 =====
 [CLEAN EXIT] 2026-12-01 06:23:40
 
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-01 12:37:02
+===== 2026-12-01 12:37:02 =====
+[SESSION START] 2026-12-01 12:37:02
+
+===== 2026-12-01 12:37:04 =====
+[APP] on_start 2026-12-01 12:37:04
+
+===== 2026-12-01 12:37:19 =====
+[CLEAN EXIT] 2026-12-01 12:37:19
+
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-01 12:41:38
+===== 2026-12-01 12:41:38 =====
+[SESSION START] 2026-12-01 12:41:38
+
+===== 2026-12-01 12:41:38 =====
+[FATAL] 2026-12-01 12:41:38
+Traceback (most recent call last):
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 267, in <module>
+    _start()
+    ~~~~~~^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 167, in _start
+    from content.page.Manager.page import Manager
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.py", line 8, in <module>
+    from content.page.Home.page import Home
+ModuleNotFoundError: No module named 'content.page.Home.page'
+
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-01 12:41:54
+===== 2026-12-01 12:41:54 =====
+[SESSION START] 2026-12-01 12:41:54
+
+===== 2026-12-01 12:41:54 =====
+[FATAL] 2026-12-01 12:41:54
+Traceback (most recent call last):
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 267, in <module>
+    _start()
+    ~~~~~~^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 167, in _start
+    from content.page.Manager.page import Manager
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.py", line 8, in <module>
+    from content.page.Home.page import Home
+ModuleNotFoundError: No module named 'content.page.Home.page'
+
+===== 2026-12-01 12:42:01 =====
+[ATEXIT] 2026-12-01 12:42:01 proses keluar lewat jalur Python (tanpa on_stop)
+
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-01 12:42:43
+===== 2026-12-01 12:42:43 =====
+[SESSION START] 2026-12-01 12:42:43
+
+===== 2026-12-01 12:42:43 =====
+[FATAL] 2026-12-01 12:42:43
+Traceback (most recent call last):
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 267, in <module>
+    _start()
+    ~~~~~~^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 167, in _start
+    from content.page.Manager.page import Manager
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.py", line 8, in <module>
+    from content.page.Home.page import Home
+ModuleNotFoundError: No module named 'content.page.Home.page'
+
+===== 2026-12-01 12:42:47 =====
+[ATEXIT] 2026-12-01 12:42:47 proses keluar lewat jalur Python (tanpa on_stop)
+
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-01 12:44:00
+===== 2026-12-01 12:44:00 =====
+[SESSION START] 2026-12-01 12:44:00
+
+===== 2026-12-01 12:44:01 =====
+[APP] on_start 2026-12-01 12:44:01
+
+===== 2026-12-01 12:44:14 =====
+[CLEAN EXIT] 2026-12-01 12:44:14
+
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-01 12:45:36
+===== 2026-12-01 12:45:36 =====
+[SESSION START] 2026-12-01 12:45:36
+
+===== 2026-12-01 12:45:37 =====
+[FATAL] 2026-12-01 12:45:37
+Traceback (most recent call last):
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 267, in <module>
+    _start()
+    ~~~~~~^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 167, in _start
+    from content.page.Manager.page import Manager
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.py", line 64, in <module>
+    Builder.load_file(
+    ~~~~~~~~~~~~~~~~~^
+        Paths.file("page", "Manager", "page.kv")
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\lang\builder.py", line 310, in load_file
+    return self.load_string(data, **kwargs)
+           ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\lang\builder.py", line 377, in load_string
+    parser = Parser(content=string, filename=fn)
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\lang\parser.py", line 488, in __init__
+    self.parse(content)
+    ~~~~~~~~~~^^^^^^^^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\lang\parser.py", line 598, in parse
+    objects, remaining_lines = self.parse_level(0, lines)
+                               ~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\lang\parser.py", line 701, in parse_level
+    _objects, _lines = self.parse_level(
+                       ~~~~~~~~~~~~~~~~^
+        level + 1, lines[i:], spaces)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\lang\parser.py", line 764, in parse_level
+    raise ParserException(self, ln,
+                          "Invalid indentation")
+kivy.lang.parser.ParserException: Parser: File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.kv", line 14:
+...
+     12:
+     13:        transition: MDSharedAxisTransition(
+>>   14:            transition_axis="x",
+     15:            duration=0.18
+     16:        )
+...
+Invalid indentation
+
+===== 2026-12-01 12:45:45 =====
+[ATEXIT] 2026-12-01 12:45:45 proses keluar lewat jalur Python (tanpa on_stop)
+
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-01 12:46:21
+===== 2026-12-01 12:46:21 =====
+[SESSION START] 2026-12-01 12:46:21
+
+===== 2026-12-01 12:46:22 =====
+[APP] on_start 2026-12-01 12:46:22
+
+===== 2026-12-01 12:46:33 =====
+[CLEAN EXIT] 2026-12-01 12:46:33
+
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-01 19:50:17
+===== 2026-12-01 19:50:17 =====
+[SESSION START] 2026-12-01 19:50:17
+
+===== 2026-12-01 19:50:19 =====
+[APP] on_start 2026-12-01 19:50:19
+
+===== 2026-12-01 19:50:39 =====
+[CLEAN EXIT] 2026-12-01 19:50:39
+
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-01 20:11:00
+===== 2026-12-01 20:11:00 =====
+[SESSION START] 2026-12-01 20:11:00
+
+===== 2026-12-01 20:11:02 =====
+[APP] on_start 2026-12-01 20:11:02
+
+===== 2026-12-01 20:11:02 =====
+[PERF START ERROR]
+Traceback (most recent call last):
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 197, in on_start
+    from content.service.perf_monitor import PerfMonitor
+ModuleNotFoundError: No module named 'content.service.perf_monitor'
+
+===== 2026-12-01 20:11:07 =====
+[KIVY] 2026-12-01 20:11:07
+Traceback (most recent call last):
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\base.py", line 339, in mainloop
+    self.idle()
+    ~~~~~~~~~^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\base.py", line 383, in idle
+    self.dispatch_input()
+    ~~~~~~~~~~~~~~~~~~~^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\base.py", line 334, in dispatch_input
+    post_dispatch_input(*pop(0))
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\base.py", line 302, in post_dispatch_input
+    wid.dispatch('on_touch_up', me)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "kivy\\_event.pyx", line 731, in kivy._event.EventDispatcher.dispatch
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivymd\uix\behaviors\ripple_behavior.py", line 476, in on_touch_up
+    return super().on_touch_up(touch)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\uix\behaviors\button.py", line 179, in on_touch_up
+    self.dispatch('on_release')
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "kivy\\_event.pyx", line 731, in kivy._event.EventDispatcher.dispatch
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivymd\uix\navigationbar\navigationbar.py", line 662, in on_release
+    self.parent.set_active_item(self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivymd\uix\navigationbar\navigationbar.py", line 727, in set_active_item
+    self.dispatch(
+    ~~~~~~~~~~~~~^
+        "on_switch_tabs",
+        ^^^^^^^^^^^^^^^^^
+    ...<10 lines>...
+        ),
+        ^^
+    )
+    ^
+  File "kivy\\_event.pyx", line 727, in kivy._event.EventDispatcher.dispatch
+  File "kivy\\_event.pyx", line 1307, in kivy._event.EventObservers.dispatch
+  File "kivy\\_event.pyx", line 1191, in kivy._event.EventObservers._dispatch
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\lang\builder.py", line 60, in custom_callback
+    exec(__kvlang__.co_value, idmap)
+    ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.kv", line 20, in <module>
+    on_switch_tabs: root.open_tab(args[3])
+    ^^^^^^^^^^^^^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.py", line 61, in open_tab
+    self.ids.screen_manager.open_screen(name)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.py", line 50, in open_screen
+    self.load_screen(name)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.py", line 37, in load_screen
+    module = importlib.import_module(module_path)
+  File "C:\Users\HP\AppData\Local\Programs\Python\Python313\Lib\importlib\__init__.py", line 88, in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib._bootstrap>", line 1387, in _gcd_import
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "<frozen importlib._bootstrap_external>", line 1022, in exec_module
+  File "<frozen importlib._bootstrap>", line 488, in _call_with_frames_removed
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Record\page.py", line 21, in <module>
+    from content.service.perf_monitor import timed
+ModuleNotFoundError: No module named 'content.service.perf_monitor'
+
+===== 2026-12-01 20:11:07 =====
+[FATAL] 2026-12-01 20:11:07
+Traceback (most recent call last):
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 318, in <module>
+    _start()
+    ~~~~~~^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 308, in _start
+    MainApp().run()
+    ~~~~~~~~~~~~~^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\app.py", line 954, in run
+    runTouchApp()
+    ~~~~~~~~~~~^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\base.py", line 574, in runTouchApp
+    EventLoop.mainloop()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\base.py", line 339, in mainloop
+    self.idle()
+    ~~~~~~~~~^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\base.py", line 383, in idle
+    self.dispatch_input()
+    ~~~~~~~~~~~~~~~~~~~^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\base.py", line 334, in dispatch_input
+    post_dispatch_input(*pop(0))
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\base.py", line 302, in post_dispatch_input
+    wid.dispatch('on_touch_up', me)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "kivy\\_event.pyx", line 731, in kivy._event.EventDispatcher.dispatch
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivymd\uix\behaviors\ripple_behavior.py", line 476, in on_touch_up
+    return super().on_touch_up(touch)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\uix\behaviors\button.py", line 179, in on_touch_up
+    self.dispatch('on_release')
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "kivy\\_event.pyx", line 731, in kivy._event.EventDispatcher.dispatch
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivymd\uix\navigationbar\navigationbar.py", line 662, in on_release
+    self.parent.set_active_item(self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivymd\uix\navigationbar\navigationbar.py", line 727, in set_active_item
+    self.dispatch(
+    ~~~~~~~~~~~~~^
+        "on_switch_tabs",
+        ^^^^^^^^^^^^^^^^^
+    ...<10 lines>...
+        ),
+        ^^
+    )
+    ^
+  File "kivy\\_event.pyx", line 727, in kivy._event.EventDispatcher.dispatch
+  File "kivy\\_event.pyx", line 1307, in kivy._event.EventObservers.dispatch
+  File "kivy\\_event.pyx", line 1191, in kivy._event.EventObservers._dispatch
+  File "D:\FramworkCpp\MorisPython\JAGJAG-APP\.venv\Lib\site-packages\kivy\lang\builder.py", line 60, in custom_callback
+    exec(__kvlang__.co_value, idmap)
+    ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.kv", line 20, in <module>
+    on_switch_tabs: root.open_tab(args[3])
+    ^^^^^^^^^^^^^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.py", line 61, in open_tab
+    self.ids.screen_manager.open_screen(name)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.py", line 50, in open_screen
+    self.load_screen(name)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Manager\page.py", line 37, in load_screen
+    module = importlib.import_module(module_path)
+  File "C:\Users\HP\AppData\Local\Programs\Python\Python313\Lib\importlib\__init__.py", line 88, in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib._bootstrap>", line 1387, in _gcd_import
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "<frozen importlib._bootstrap_external>", line 1022, in exec_module
+  File "<frozen importlib._bootstrap>", line 488, in _call_with_frames_removed
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\page\Record\page.py", line 21, in <module>
+    from content.service.perf_monitor import timed
+ModuleNotFoundError: No module named 'content.service.perf_monitor'
+
+===== 2026-12-01 20:11:14 =====
+[ATEXIT] 2026-12-01 20:11:14 proses keluar lewat jalur Python (tanpa on_stop)
+
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-01 20:11:27
+===== 2026-12-01 20:11:27 =====
+[SESSION START] 2026-12-01 20:11:27
+
+===== 2026-12-01 20:11:27 =====
+[APP] on_start 2026-12-01 20:11:27
+
+===== 2026-12-01 20:11:27 =====
+[PERF START ERROR]
+Traceback (most recent call last):
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 199, in on_start
+    self.perf = PerfMonitor(_save_crash, _FAULT_STREAM)
+                ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\service\perf_monitor.py", line 70, in __init__
+    self._c0 = _cpu_ticks()
+               ~~~~~~~~~~^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\service\perf_monitor.py", line 18, in _cpu_ticks
+    with open("/proc/self/stat") as f:
+         ~~~~^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/proc/self/stat'
+
+===== 2026-12-01 20:12:02 =====
+[CLEAN EXIT] 2026-12-01 20:12:02
+
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-01 20:15:15
+===== 2026-12-01 20:15:15 =====
+[SESSION START] 2026-12-01 20:15:15
+
+===== 2026-12-01 20:15:16 =====
+[APP] on_start 2026-12-01 20:15:16
+
+===== 2026-12-01 20:15:16 =====
+[PERF START ERROR]
+Traceback (most recent call last):
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\main.py", line 199, in on_start
+    self.perf = PerfMonitor(_save_crash, _FAULT_STREAM)
+                ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\service\perf_monitor.py", line 70, in __init__
+    self._c0 = _cpu_ticks()
+               ~~~~~~~~~~^^
+  File "d:\FramworkCpp\MorisPython\JAGJAG-APP\content\service\perf_monitor.py", line 18, in _cpu_ticks
+    with open("/proc/self/stat") as f:
+         ~~~~^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/proc/self/stat'
+
+===== 2026-12-01 20:15:27 =====
+[CLEAN EXIT] 2026-12-01 20:15:27
+
