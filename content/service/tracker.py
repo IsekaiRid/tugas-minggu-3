@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 
 ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -15,9 +16,14 @@ from content.util.math_location import distance_m, is_valid_coord
 from content.util.paths import Paths
 
 LIVE_FILE = Paths.TRACK
+STATUS_FILE = os.path.join(
+    os.path.dirname(Paths.database(LIVE_FILE)),
+    "tracker_status.txt"
+)
 
-MAX_ACCURACY = 25.0
-MAX_AGE = 10.0
+MAX_ACCURACY = 40.0          # fix setelah tracking berjalan
+FIRST_FIX_ACCURACY = 80.0    # fix pertama boleh lebih kasar
+MAX_AGE = 15.0
 MIN_MOVE = 5.0
 PAUSE_MOVE = 6.0
 MAX_SPEED = 15.0
@@ -30,8 +36,57 @@ WATCHDOG_FIRST_FIX = 90.0
 
 INTERVAL_MS = 1500
 MIN_INTERVAL_MS = 1000
-MIN_DISTANCE_METERS = 2.0
+MIN_DISTANCE_METERS = 0.0    # 0 = tetap kirim walau HP diam
 
+
+# ---------------------------------------------------------------
+# Log & status (print() di service p4a TIDAK muncul di logcat)
+# ---------------------------------------------------------------
+
+_alog = None
+
+
+def log(msg):
+    global _alog
+
+    line = f"[tracker] {msg}"
+
+    try:
+        print(line, flush=True)
+    except Exception:
+        pass
+
+    if _alog is None:
+        try:
+            from jnius import autoclass
+            _alog = autoclass("android.util.Log")
+        except Exception:
+            _alog = False
+
+    if _alog:
+        try:
+            _alog.i("JAGJAG", line)
+        except Exception:
+            pass
+
+
+def set_status(text):
+    """Dibaca layar Record untuk menampilkan kondisi GPS."""
+    try:
+        tmp = STATUS_FILE + ".tmp"
+
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(f"{time.time():.0f}|{text}")
+
+        os.replace(tmp, STATUS_FILE)
+
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------
+# Pipeline
+# ---------------------------------------------------------------
 
 class Pipeline:
 
@@ -64,7 +119,9 @@ class Pipeline:
         if not acc or acc <= 0:
             acc = 10.0
 
-        if acc > MAX_ACCURACY:
+        limit = FIRST_FIX_ACCURACY if self.var < 0 else MAX_ACCURACY
+
+        if acc > limit:
             return False
 
         if self.var < 0:
@@ -175,17 +232,23 @@ class Pipeline:
         })
 
 
+# ---------------------------------------------------------------
+# Android
+# ---------------------------------------------------------------
+
 def run_android():
     from jnius import autoclass, cast, PythonJavaClass, java_method
 
     PythonService = autoclass("org.kivy.android.PythonService")
     Looper = autoclass("android.os.Looper")
     Context = autoclass("android.content.Context")
+    SystemClock = autoclass("android.os.SystemClock")
 
     service = PythonService.mService
 
     if service is None:
-        print("[tracker] PythonService unavailable")
+        log("PythonService.mService kosong")
+        set_status("Tracker gagal: service tidak tersedia")
         return
 
     if Looper.myLooper() is None:
@@ -193,13 +256,31 @@ def run_android():
 
     looper = Looper.myLooper()
 
+    log("service hidup, mendaftarkan GPS")
+    set_status("Mendaftarkan GPS...")
+
     pipeline = Pipeline()
     stop_event = threading.Event()
     started_at = time.time()
 
-    state = {"mode": None, "client": None, "lm": None}
+    state = {"mode": None, "client": None, "lm": None, "count": 0}
 
-    # ---------- penanganan lokasi (dipakai Fused & fallback) ----------
+    # ---------- cek layanan lokasi HP ----------
+
+    def location_enabled():
+        try:
+            if state["lm"] is None:
+                state["lm"] = cast(
+                    "android.location.LocationManager",
+                    service.getSystemService(Context.LOCATION_SERVICE)
+                )
+
+            return bool(state["lm"].isLocationEnabled())
+
+        except Exception:
+            return True
+
+    # ---------- penanganan lokasi (Fused & fallback) ----------
 
     def handle_location(location):
 
@@ -210,21 +291,46 @@ def run_android():
             lat = location.getLatitude()
             lon = location.getLongitude()
 
-            accuracy = (
+            acc = (
                 location.getAccuracy()
                 if location.hasAccuracy()
                 else 0.0
             )
 
-            timestamp = location.getTime() / 1000.0
+            # umur fix dari jam monoton -> kebal jam HP salah
+            age = (
+                SystemClock.elapsedRealtimeNanos()
+                - location.getElapsedRealtimeNanos()
+            ) / 1e9
+
+            ts = time.time() - max(0.0, age)
+
+            provider = location.getProvider()
 
             pipeline.last_fix = time.time()
-            pipeline.feed(lat, lon, accuracy, timestamp)
+
+            ok = pipeline.feed(lat, lon, acc, ts)
+
+            state["count"] += 1
+
+            if ok:
+                set_status(f"GPS aktif (±{acc:.0f} m, {provider})")
+            else:
+                set_status(
+                    f"Sinyal lemah (±{acc:.0f} m), "
+                    "coba di tempat terbuka"
+                )
+
+            if state["count"] <= 5 or state["count"] % 20 == 0:
+                log(
+                    f"fix #{state['count']} acc={acc:.0f}m "
+                    f"umur={age:.1f}s {provider} diterima={ok}"
+                )
 
         except Exception as e:
-            print("[tracker] Location callback error:", repr(e))
+            log(f"callback error: {e!r}")
 
-    # ---------- listener Fused (Google Play Services) ----------
+    # ---------- listener Fused ----------
 
     class FusedListener(PythonJavaClass):
 
@@ -246,7 +352,8 @@ def run_android():
 
         @java_method("(Ljava/lang/Object;)V")
         def onSuccess(self, result):
-            print("[tracker] Fused Location registered")
+            log("Fused terdaftar")
+            set_status("Menunggu sinyal GPS...")
 
     class FailureListener(PythonJavaClass):
 
@@ -257,9 +364,15 @@ def run_android():
 
         @java_method("(Ljava/lang/Exception;)V")
         def onFailure(self, error):
-            print("[tracker] Fused registration failed:", error)
+            try:
+                msg = str(error.toString())
+            except Exception:
+                msg = "unknown"
 
-    # ---------- listener fallback (android.location) ----------
+            log(f"Fused gagal daftar: {msg}")
+            set_status(f"Gagal daftar GPS: {msg[:80]}")
+
+    # ---------- listener fallback ----------
 
     class PlatformListener(PythonJavaClass):
 
@@ -307,13 +420,13 @@ def run_android():
         )
 
         if availability != 0:
-            print("[tracker] Play Services unavailable:", availability)
+            log(f"Play Services tidak tersedia: {availability}")
             return False
 
         request = (
             RequestBuilder(Priority.PRIORITY_HIGH_ACCURACY, INTERVAL_MS)
             .setMinUpdateIntervalMillis(MIN_INTERVAL_MS)
-            .setMinUpdateDistanceMeters(MIN_DISTANCE_METERS)
+            .setMinUpdateDistanceMeters(float(MIN_DISTANCE_METERS))
             .setWaitForAccurateLocation(False)
             .build()
         )
@@ -331,21 +444,19 @@ def run_android():
         task.addOnFailureListener(failure)
 
         state["mode"] = "fused"
-        print("[tracker] Fused GPS running")
+        log("Fused GPS: permintaan dikirim")
         return True
 
     def register_platform():
         LocationManager = autoclass("android.location.LocationManager")
 
-        lm = cast(
-            "android.location.LocationManager",
-            service.getSystemService(Context.LOCATION_SERVICE)
-        )
+        if state["lm"] is None:
+            state["lm"] = cast(
+                "android.location.LocationManager",
+                service.getSystemService(Context.LOCATION_SERVICE)
+            )
 
-        state["lm"] = lm
-
-        # 5 argumen: (String, long, float, LocationListener, Looper)
-        lm.requestLocationUpdates(
+        state["lm"].requestLocationUpdates(
             LocationManager.GPS_PROVIDER,
             INTERVAL_MS,
             float(MIN_DISTANCE_METERS),
@@ -354,7 +465,8 @@ def run_android():
         )
 
         state["mode"] = "platform"
-        print("[tracker] LocationManager GPS running (fallback)")
+        log("LocationManager GPS jalan (fallback)")
+        set_status("Menunggu sinyal GPS (mode cadangan)...")
         return True
 
     def unregister():
@@ -366,7 +478,7 @@ def run_android():
                 state["lm"].removeUpdates(platform_listener)
 
         except Exception as e:
-            print("[tracker] Remove location error:", repr(e))
+            log(f"unregister error: {e!r}")
 
         state["mode"] = None
 
@@ -375,12 +487,13 @@ def run_android():
             if register_fused():
                 return True
         except Exception as e:
-            print("[tracker] Fused error:", repr(e))
+            log(f"Fused error: {e!r}")
 
         try:
             return register_platform()
         except Exception as e:
-            print("[tracker] Platform error:", repr(e))
+            log(f"Platform error: {e!r}")
+            set_status(f"GPS gagal: {str(e)[:80]}")
             return False
 
     # ---------- watchdog ----------
@@ -388,11 +501,23 @@ def run_android():
     def watchdog():
         while not stop_event.wait(5.0):
 
+            if not location_enabled():
+                set_status("Lokasi HP mati. Nyalakan Lokasi/GPS.")
+                continue
+
+            if not pipeline.last_fix:
+                waited = int(time.time() - started_at)
+                set_status(f"Menunggu sinyal GPS ({waited} dtk)...")
+
             last = pipeline.last_fix or started_at
-            limit = WATCHDOG_STALE if pipeline.last_fix else WATCHDOG_FIRST_FIX
+            limit = (
+                WATCHDOG_STALE if pipeline.last_fix
+                else WATCHDOG_FIRST_FIX
+            )
 
             if time.time() - last > limit:
-                print("[tracker] watchdog: tidak ada fix, daftar ulang GPS")
+                log("watchdog: tidak ada fix, daftar ulang")
+                set_status("Tidak ada sinyal, mendaftar ulang GPS...")
 
                 unregister()
                 register()
@@ -403,20 +528,21 @@ def run_android():
 
     try:
         if not register():
-            print("[tracker] Gagal mendaftarkan GPS")
+            log("gagal mendaftarkan GPS")
             return
 
         threading.Thread(target=watchdog, daemon=True).start()
 
         Looper.loop()
 
-    except Exception as e:
-        print("[tracker] Android tracker error:", repr(e))
+    except Exception:
+        log("ERROR: " + traceback.format_exc())
+        set_status("Tracker error, lihat log JAGJAG")
 
     finally:
         stop_event.set()
         unregister()
-        print("[tracker] Service stopped")
+        log("service berhenti")
 
 
 def watch_parent():
@@ -477,8 +603,12 @@ def run_desktop():
 
 if __name__ == "__main__":
     try:
-        import jnius
+        import jnius  # noqa: F401
     except ImportError:
         run_desktop()
     else:
-        run_android()
+        try:
+            run_android()
+        except BaseException:
+            log("FATAL: " + traceback.format_exc())
+            set_status("Tracker crash, lihat log JAGJAG")

@@ -1,5 +1,5 @@
-
 import atexit
+import os
 import subprocess
 import sys
 
@@ -14,10 +14,24 @@ PERMS = (
     "android.permission.ACCESS_COARSE_LOCATION",
 )
 
+NOTIF_PERM = "android.permission.POST_NOTIFICATIONS"
+
+
+def _sdk_int():
+    try:
+        from jnius import autoclass
+        return autoclass("android.os.Build$VERSION").SDK_INT
+    except Exception:
+        return 0
+
 
 class TrackManager:
 
     _proc = None
+
+    # --------------------------------------------------
+    # Service Android
+    # --------------------------------------------------
 
     @staticmethod
     def _service():
@@ -26,6 +40,10 @@ class TrackManager:
 
         name = mActivity.getPackageName() + ".ServiceTracker"
         return mActivity, autoclass(name)
+
+    # --------------------------------------------------
+    # Izin & status lokasi
+    # --------------------------------------------------
 
     @staticmethod
     def has_permission():
@@ -47,18 +65,30 @@ class TrackManager:
             callback(True)
             return
 
-        from android.permissions import request_permissions
+        try:
+            from android.permissions import request_permissions
 
-        def done(perms, grants):
-            granted = TrackManager.has_permission()
-            Clock.schedule_once(
-                lambda dt: callback(granted), 0
-            )
+            wanted = list(PERMS)
 
-        request_permissions(list(PERMS), done)
+            # Android 13+ (termasuk 17): notifikasi foreground service
+            if _sdk_int() >= 33:
+                wanted.append(NOTIF_PERM)
+
+            def done(perms, grants):
+                granted = TrackManager.has_permission()
+                Clock.schedule_once(
+                    lambda dt: callback(granted), 0
+                )
+
+            request_permissions(wanted, done)
+
+        except Exception as e:
+            print("[TrackManager] Ask permission error:", repr(e))
+            Clock.schedule_once(lambda dt: callback(False), 0)
 
     @staticmethod
     def gps_enabled():
+        """True kalau layanan lokasi HP menyala (mode apa pun)."""
         if platform != "android":
             return True
 
@@ -78,9 +108,15 @@ class TrackManager:
                 )
             )
 
+            if _sdk_int() >= 28:
+                return bool(manager.isLocationEnabled())
+
             return bool(
                 manager.isProviderEnabled(
                     LocationManager.GPS_PROVIDER
+                )
+                or manager.isProviderEnabled(
+                    LocationManager.NETWORK_PROVIDER
                 )
             )
 
@@ -88,8 +124,52 @@ class TrackManager:
             print("[TrackManager] GPS check error:", repr(e))
             return True
 
+    # --------------------------------------------------
+    # Status dari tracker (file kecil yang ditulis service)
+    # --------------------------------------------------
+
+    @staticmethod
+    def _status_path():
+        return os.path.join(
+            os.path.dirname(Paths.database(Paths.TRACK)),
+            "tracker_status.txt"
+        )
+
+    @staticmethod
+    def clear_status():
+        try:
+            os.remove(TrackManager._status_path())
+        except OSError:
+            pass
+
+    @staticmethod
+    def read_status(since=0.0):
+        """Teks status dari tracker, atau '' kalau belum ada/basi."""
+        try:
+            with open(
+                TrackManager._status_path(),
+                encoding="utf-8"
+            ) as f:
+                raw = f.read()
+
+            ts, _, text = raw.partition("|")
+
+            if float(ts) < since - 1:
+                return ""
+
+            return text
+
+        except (OSError, ValueError):
+            return ""
+
+    # --------------------------------------------------
+    # Start / Stop
+    # --------------------------------------------------
+
     @staticmethod
     def start():
+
+        TrackManager.clear_status()
 
         if platform != "android":
 
@@ -122,10 +202,12 @@ class TrackManager:
             activity, service = TrackManager._service()
             service.start(activity, "")
 
-            print("[TrackManager] Fused tracker started")
+            print("[TrackManager] Tracker started")
             return True
 
         except Exception as e:
+            # Android 14+: SecurityException kalau foregroundServiceType
+            # location belum ada di manifest
             print("[TrackManager] Service start error:", repr(e))
             return False
 

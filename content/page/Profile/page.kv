@@ -1,4 +1,114 @@
+#:import hex kivy.utils.get_color_from_hex
+
+
+# ---------- komponen kecil (dipakai ulang) ----------
+
+<IconBadge@AnchorLayout>:
+    icon: ""
+    bg: "#F5EBDD"
+    fg: "#D87945"
+    radius: dp(16)
+    icon_size: dp(24)
+    size_hint: None, None
+    canvas.before:
+        Color:
+            rgba: hex(self.bg)
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [self.radius]
+
+    MDIcon:
+        icon: root.icon
+        theme_text_color: "Custom"
+        text_color: root.fg
+        theme_font_size: "Custom"
+        font_size: root.icon_size
+
+
+<StatCard@MDBoxLayout>:
+    icon: ""
+    caption: ""
+    text: "-"
+    hint: "Body attribute"
+    orientation: "vertical"
+    adaptive_height: True
+    padding: dp(16)
+    spacing: dp(10)
+    radius: [dp(20)]
+    theme_bg_color: "Custom"
+    md_bg_color: "#F5EBDD"
+
+    IconBadge:
+        icon: root.icon
+        bg: "#FCE2CF"
+        radius: dp(13)
+        icon_size: dp(23)
+        size: dp(40), dp(40)
+
+    MDLabel:
+        text: root.caption
+        font_style: "Label"
+        role: "small"
+        theme_text_color: "Custom"
+        text_color: "#A18D7A"
+        adaptive_height: True
+
+    MDLabel:
+        text: root.text
+        font_style: "Title"
+        role: "medium"
+        theme_text_color: "Custom"
+        text_color: "#49372D"
+        shorten: True
+        shorten_from: "right"
+        max_lines: 1
+        adaptive_height: True
+
+    MDLabel:
+        text: root.hint
+        font_style: "Body"
+        role: "small"
+        theme_text_color: "Custom"
+        text_color: "#B49D87"
+        shorten: True
+        shorten_from: "right"
+        max_lines: 1
+        adaptive_height: True
+
+
+<InfoRow@MDBoxLayout>:
+    icon: ""
+    text: ""
+    adaptive_height: True
+    spacing: dp(10)
+
+    MDIcon:
+        icon: root.icon
+        pos_hint: {"center_y": .5}
+        size_hint: None, None
+        size: dp(22), dp(22)
+        theme_text_color: "Custom"
+        text_color: "#D87945"
+        theme_font_size: "Custom"
+        font_size: dp(20)
+
+    MDLabel:
+        text: root.text
+        font_style: "Body"
+        role: "medium"
+        theme_text_color: "Custom"
+        text_color: "#49372D"
+        pos_hint: {"center_y": .5}
+        adaptive_height: True
+
+
+# ---------- halaman ----------
+
 <Profile>:
+    # margin kiri-kanan, dihitung sekali (konten maksimal 480dp di tablet)
+    side_pad: max(dp(20), (self.width - dp(480)) / 2)
+
     MDBoxLayout:
         orientation: "vertical"
         padding: [0, dp(40), 0, 0]
@@ -13,7 +123,7 @@
             id: header
             size_hint_y: None
             height: max(self.minimum_height, dp(112))
-            padding: [max(dp(24), (self.width - dp(480)) / 2), dp(16), max(dp(20), (self.width - dp(480)) / 2), dp(16)]
+            padding: [root.side_pad + dp(4), dp(16), root.side_pad, dp(16)]
             spacing: dp(16)
 
             canvas.after:
@@ -23,21 +133,13 @@
                     width: dp(1)
                     points: [self.x + self.padding[0], self.y, self.right - self.padding[2], self.y]
 
-            MDRelativeLayout:
-                size_hint: None, None
+            IconBadge:
+                icon: "account"
+                bg: "#F5EBDD"
+                radius: dp(24)
+                icon_size: dp(42)
                 size: dp(76), dp(76)
                 pos_hint: {"center_y": .5}
-                radius: [dp(24)]
-                theme_bg_color: "Custom"
-                md_bg_color: "#F5EBDD"
-
-                MDIcon:
-                    icon: "account"
-                    pos_hint: {"center_x": .5, "center_y": .5}
-                    theme_text_color: "Custom"
-                    text_color: "#D87945"
-                    theme_font_size: "Custom"
-                    font_size: dp(42)
 
             MDBoxLayout:
                 orientation: "vertical"
@@ -76,18 +178,19 @@
                     max_lines: 1
                     adaptive_height: True
 
-            MDIconButton:
-                icon: "cog-outline"
-                style: "standard"
-                size_hint: None, None
-                size: dp(48), dp(48)
+            # tombol pengaturan (MDButton, bukan MDIconButton -> hindari ripple/FBO)
+            MDButton:
+                style: "text"
                 pos_hint: {"center_y": .5}
-                theme_icon_color: "Custom"
-                icon_color: "#D87945"
                 on_release: root.open_settings_modal()
 
+                MDButtonIcon:
+                    icon: "cog-outline"
+                    theme_icon_color: "Custom"
+                    icon_color: "#D87945"
+
         # =========================
-        # SCROLL CONTENT
+        # ISI (SCROLL)
         # =========================
         MDScrollView:
             do_scroll_x: False
@@ -98,12 +201,10 @@
             MDBoxLayout:
                 orientation: "vertical"
                 adaptive_height: True
-                padding: [max(dp(20), (self.width - dp(480)) / 2), dp(20), max(dp(20), (self.width - dp(480)) / 2), dp(200)]
+                padding: [root.side_pad, dp(20), root.side_pad, dp(200)]
                 spacing: dp(18)
 
-                # =========================
-                # CHARACTER ATTRIBUTES
-                # =========================
+                # ---------- judul ----------
                 MDBoxLayout:
                     adaptive_height: True
                     spacing: dp(8)
@@ -127,129 +228,25 @@
                         theme_font_size: "Custom"
                         font_size: dp(20)
 
-                # =========================
-                # WEIGHT AND HEIGHT
-                # =========================
+                # ---------- berat & tinggi ----------
                 MDGridLayout:
                     cols: 2
                     adaptive_height: True
                     spacing: dp(12)
 
-                    # WEIGHT
-                    MDBoxLayout:
-                        orientation: "vertical"
-                        adaptive_height: True
-                        padding: dp(16)
-                        spacing: dp(10)
-                        radius: [dp(20)]
-                        theme_bg_color: "Custom"
-                        md_bg_color: "#F5EBDD"
+                    StatCard:
+                        id: berat
+                        icon: "weight-kilogram"
+                        caption: "WEIGHT"
+                        text: "BB: -"
 
-                        MDRelativeLayout:
-                            size_hint: None, None
-                            size: dp(40), dp(40)
-                            radius: [dp(13)]
-                            theme_bg_color: "Custom"
-                            md_bg_color: "#FCE2CF"
+                    StatCard:
+                        id: tinggi
+                        icon: "human-male-height"
+                        caption: "HEIGHT"
+                        text: "TB: -"
 
-                            MDIcon:
-                                icon: "weight-kilogram"
-                                pos_hint: {"center_x": .5, "center_y": .5}
-                                theme_text_color: "Custom"
-                                text_color: "#D87945"
-                                theme_font_size: "Custom"
-                                font_size: dp(23)
-
-                        MDLabel:
-                            text: "WEIGHT"
-                            font_style: "Label"
-                            role: "small"
-                            theme_text_color: "Custom"
-                            text_color: "#A18D7A"
-                            adaptive_height: True
-
-                        MDLabel:
-                            id: berat
-                            text: "BB: -"
-                            font_style: "Title"
-                            role: "medium"
-                            theme_text_color: "Custom"
-                            text_color: "#49372D"
-                            shorten: True
-                            shorten_from: "right"
-                            max_lines: 1
-                            adaptive_height: True
-
-                        MDLabel:
-                            text: "Body attribute"
-                            font_style: "Body"
-                            role: "small"
-                            theme_text_color: "Custom"
-                            text_color: "#B49D87"
-                            shorten: True
-                            shorten_from: "right"
-                            max_lines: 1
-                            adaptive_height: True
-
-                    # HEIGHT
-                    MDBoxLayout:
-                        orientation: "vertical"
-                        adaptive_height: True
-                        padding: dp(16)
-                        spacing: dp(10)
-                        radius: [dp(20)]
-                        theme_bg_color: "Custom"
-                        md_bg_color: "#F5EBDD"
-
-                        MDRelativeLayout:
-                            size_hint: None, None
-                            size: dp(40), dp(40)
-                            radius: [dp(13)]
-                            theme_bg_color: "Custom"
-                            md_bg_color: "#FCE2CF"
-
-                            MDIcon:
-                                icon: "human-male-height"
-                                pos_hint: {"center_x": .5, "center_y": .5}
-                                theme_text_color: "Custom"
-                                text_color: "#D87945"
-                                theme_font_size: "Custom"
-                                font_size: dp(23)
-
-                        MDLabel:
-                            text: "HEIGHT"
-                            font_style: "Label"
-                            role: "small"
-                            theme_text_color: "Custom"
-                            text_color: "#A18D7A"
-                            adaptive_height: True
-
-                        MDLabel:
-                            id: tinggi
-                            text: "TB: -"
-                            font_style: "Title"
-                            role: "medium"
-                            theme_text_color: "Custom"
-                            text_color: "#49372D"
-                            shorten: True
-                            shorten_from: "right"
-                            max_lines: 1
-                            adaptive_height: True
-
-                        MDLabel:
-                            text: "Body attribute"
-                            font_style: "Body"
-                            role: "small"
-                            theme_text_color: "Custom"
-                            text_color: "#B49D87"
-                            shorten: True
-                            shorten_from: "right"
-                            max_lines: 1
-                            adaptive_height: True
-
-                # =========================
-                # HEALTH STATUS
-                # =========================
+                # ---------- health status ----------
                 MDBoxLayout:
                     orientation: "vertical"
                     adaptive_height: True
@@ -259,7 +256,6 @@
                     theme_bg_color: "Custom"
                     md_bg_color: "#F5EBDD"
 
-                    # CARD HEADER
                     MDBoxLayout:
                         adaptive_height: True
                         spacing: dp(10)
@@ -293,7 +289,6 @@
                             theme_font_size: "Custom"
                             font_size: dp(18)
 
-                    # IMT TITLE
                     MDLabel:
                         text: "Body Mass Index"
                         halign: "center"
@@ -303,7 +298,6 @@
                         text_color: "#A18D7A"
                         adaptive_height: True
 
-                    # IMT VALUE
                     MDLabel:
                         id: imt
                         text: "-"
@@ -315,7 +309,6 @@
                         padding: [0, dp(12), 0, dp(12)]
                         adaptive_height: True
 
-                    # CATEGORY STATUS
                     MDBoxLayout:
                         adaptive_height: True
                         padding: [dp(12), dp(8), dp(12), dp(8)]
@@ -333,56 +326,15 @@
                             text_color: "#FFFFFF"
                             adaptive_height: True
 
-                    # DIVIDER
                     MDDivider:
                         color: "#E8D8C5"
 
-                    # BIRTH DATE
-                    MDBoxLayout:
-                        adaptive_height: True
-                        spacing: dp(10)
+                    InfoRow:
+                        id: tanggal_lahir
+                        icon: "cake-variant-outline"
+                        text: "Tanggal lahir: -"
 
-                        MDIcon:
-                            icon: "cake-variant-outline"
-                            pos_hint: {"center_y": .5}
-                            size_hint: None, None
-                            size: dp(22), dp(22)
-                            theme_text_color: "Custom"
-                            text_color: "#D87945"
-                            theme_font_size: "Custom"
-                            font_size: dp(20)
-
-                        MDLabel:
-                            id: tanggal_lahir
-                            text: "Tanggal lahir: -"
-                            font_style: "Body"
-                            role: "medium"
-                            theme_text_color: "Custom"
-                            text_color: "#49372D"
-                            pos_hint: {"center_y": .5}
-                            adaptive_height: True
-
-                    # AGE
-                    MDBoxLayout:
-                        adaptive_height: True
-                        spacing: dp(10)
-
-                        MDIcon:
-                            icon: "calendar-clock"
-                            pos_hint: {"center_y": .5}
-                            size_hint: None, None
-                            size: dp(22), dp(22)
-                            theme_text_color: "Custom"
-                            text_color: "#D87945"
-                            theme_font_size: "Custom"
-                            font_size: dp(20)
-
-                        MDLabel:
-                            id: umur
-                            text: "Umur: -"
-                            font_style: "Body"
-                            role: "medium"
-                            theme_text_color: "Custom"
-                            text_color: "#49372D"
-                            pos_hint: {"center_y": .5}
-                            adaptive_height: True
+                    InfoRow:
+                        id: umur
+                        icon: "calendar-clock"
+                        text: "Umur: -"
