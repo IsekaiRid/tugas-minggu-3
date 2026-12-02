@@ -27,51 +27,19 @@
         PopMatrix
 
 
-<RotatableMap@MapView>:
-    bearing: 0
-    canvas.before:
-        PushMatrix
-        Rotate:
-            angle: self.bearing
-            origin: self.center
-    canvas.after:
-        PopMatrix
-
-
-<TrackHumanPoin@MapMarker>:
-    rot: 0
-    size: dp(24), dp(24)
-    anchor_x: 0.5
-    anchor_y: 0.5
-    source: Paths.asset("icon", "track.png")
-    canvas.before:
-        PushMatrix
-        Rotate:
-            angle: self.rot
-            origin: self.center
-    canvas.after:
-        PopMatrix
-
-
 <Record>:
     StencilView:
-        RotatableMap:
+        MapSurface:
             id: map_view
             size_hint: None, None
-            size: ([(root.width ** 2 + root.height ** 2) ** .5] * 2) if root.follow_heading else root.size
+            size: root.size
             center: root.center
-            disabled: root.follow_heading
             lat: -6.9175
             lon: 107.6191
             zoom: 14
 
             TrackLine:
                 id: track_line
-
-            TrackHumanPoin:
-                id: human_position
-                lat: -6.9175
-                lon: 107.6191
 
     # Kolom kanan: kompas (atas) + tombol follow (bawah), sejajar tengah.
     # Kartu status di kiri, lebarnya dihitung dari lebar kolom kanan.

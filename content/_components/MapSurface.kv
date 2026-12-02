@@ -1,0 +1,8 @@
+<MapSurface>:
+    canvas.before:
+        PushMatrix
+        Rotate:
+            angle: root.bearing
+            origin: root.center
+    canvas.after:
+        PopMatrix

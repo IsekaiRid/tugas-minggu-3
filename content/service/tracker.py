@@ -104,7 +104,43 @@ class Pipeline:
         self.move_ref = None
         self.live_path = Paths.database(LIVE_FILE)
 
+        self._buffer = []
+        self._buffer_lock = threading.Lock()
+        self._buffer_limit = 50
+        self._flush_interval = 4.0
+
         os.makedirs(os.path.dirname(self.live_path), exist_ok=True)
+
+    def flush(self):
+        """Tulis seluruh record buffer dalam satu operasi append ke disk."""
+        with self._buffer_lock:
+            if not self._buffer:
+                return
+
+            batch = "".join(self._buffer)
+            self._buffer.clear()
+
+        try:
+            with open(self.live_path, "ab", buffering=0) as f:
+                f.write(batch.encode("utf-8"))
+        except Exception as e:
+            log(f"flush tracker buffer gagal: {e!r}")
+
+            # Kembalikan batch agar tidak hilang saat kegagalan I/O sementara.
+            with self._buffer_lock:
+                self._buffer[0:0] = batch.splitlines(keepends=True)
+
+    def start_flush_loop(self, stop_event):
+        """Flush berkala dan final setelah stop_event aktif."""
+
+        def loop():
+            while not stop_event.wait(self._flush_interval):
+                self.flush()
+            self.flush()
+
+        thread = threading.Thread(target=loop, daemon=True)
+        thread.start()
+        return thread
 
     def feed(self, lat, lon, acc, t):
         if not is_valid_coord(lat, lon):
@@ -215,10 +251,14 @@ class Pipeline:
         self._save(lat, lon, acc, t)
 
     def _append(self, data):
-        line = json.dumps(data) + "\n"
+        line = json.dumps(data, separators=(",", ":")) + "\n"
 
-        with open(self.live_path, "ab") as f:
-            f.write(line.encode("utf-8"))
+        with self._buffer_lock:
+            self._buffer.append(line)
+            should_flush = len(self._buffer) >= self._buffer_limit
+
+        if should_flush:
+            self.flush()
 
     def _save(self, lat, lon, acc, t):
         self.saved = (lat, lon)
@@ -529,8 +569,10 @@ def run_android():
     try:
         if not register():
             log("gagal mendaftarkan GPS")
+            pipeline.flush()
             return
 
+        pipeline.start_flush_loop(stop_event)
         threading.Thread(target=watchdog, daemon=True).start()
 
         Looper.loop()
@@ -542,6 +584,7 @@ def run_android():
     finally:
         stop_event.set()
         unregister()
+        pipeline.flush()
         log("service berhenti")
 
 
@@ -563,42 +606,51 @@ def run_desktop():
     print("[tracker] bukan Android, simulasi jalan kaki")
 
     pipe = Pipeline()
+    stop_event = threading.Event()
+    pipe.start_flush_loop(stop_event)
 
     lat, lon = -6.9175, 107.6191
     step = 0
 
-    while True:
-        step += 1
-        lat += 0.000012
-        lon += 0.000015 * math.sin(step / 8.0)
+    try:
+        while True:
+            step += 1
+            lat += 0.000012
+            lon += 0.000015 * math.sin(step / 8.0)
 
-        if step % 60 == 30:
-            print("[tracker] simulasi: berdiri diam 15 detik")
+            if step % 60 == 30:
+                print("[tracker] simulasi: berdiri diam 15 detik")
 
-            for _ in range(15):
-                pipe.feed(
-                    lat + random.gauss(0, 0.000008),
-                    lon + random.gauss(0, 0.000008),
-                    8.0,
-                    time.time()
-                )
+                for _ in range(15):
+                    pipe.feed(
+                        lat + random.gauss(0, 0.000008),
+                        lon + random.gauss(0, 0.000008),
+                        8.0,
+                        time.time()
+                    )
 
-                time.sleep(1)
+                    time.sleep(1)
 
-        if step % 60 == 0:
-            print("[tracker] simulasi: sinyal hilang 20 detik + pindah jauh")
+            if step % 60 == 0:
+                print("[tracker] simulasi: sinyal hilang 20 detik + pindah jauh")
 
-            time.sleep(20)
-            lat += 0.05
+                time.sleep(20)
+                lat += 0.05
 
-        pipe.feed(
-            lat + random.gauss(0, 0.000008),
-            lon + random.gauss(0, 0.000008),
-            8.0,
-            time.time()
-        )
+            pipe.feed(
+                lat + random.gauss(0, 0.000008),
+                lon + random.gauss(0, 0.000008),
+                8.0,
+                time.time()
+            )
 
-        time.sleep(1)
+            time.sleep(1)
+
+    except KeyboardInterrupt:
+        print("[tracker] simulasi dihentikan")
+    finally:
+        stop_event.set()
+        pipe.flush()
 
 
 if __name__ == "__main__":

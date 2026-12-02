@@ -14,6 +14,7 @@ from kivy_garden.mapview import MapLayer, MapMarker, MapView  # noqa: F401
 from kivymd.app import MDApp
 from kivymd.uix.screen import MDScreen
 
+from content._components.MapSurface import MapSurface, TrackHumanMarker  # noqa: F401
 from content.util.paths import Paths
 from content.service.track_manager import TrackManager
 from content.service.history_manager import HistoryManager
@@ -464,9 +465,11 @@ class Record(MDScreen):
     def on_kv_post(self, base_widget):
 
         self.map_view = self.ids.map_view
-        self.human_position = self.ids.human_position
+        self.human_position = self.map_view.human_marker
         self.status = self.ids.status
         self.timer_label = self.ids.timer
+
+        self.map_view.show_human_marker(True)
 
         self.queue = deque()
 
@@ -494,10 +497,24 @@ class Record(MDScreen):
 
         self.map_view.bind(zoom=self.update_marker_scale)
 
+        # Zoom/pindah/ubah ukuran peta harus mem-build ulang koordinat layar jalur.
+        # Sebelumnya hanya marker yang di-scale, sehingga translate jalur bisa usang.
+        self.map_view.bind(
+            zoom=self._on_map_geometry_changed,
+            lat=self._on_map_geometry_changed,
+            lon=self._on_map_geometry_changed,
+            size=self._on_map_geometry_changed,
+        )
+
         self.update_marker_scale(
             self.map_view,
             self.map_view.zoom
         )
+
+    def _on_map_geometry_changed(self, *_):
+        """Debounced rebuild agar marker dan TrackLine selalu memakai ruang peta baru."""
+        if hasattr(self, "ids") and "track_line" in self.ids:
+            self.ids.track_line.reposition()
 
     def on_enter(self):
 
@@ -511,6 +528,12 @@ class Record(MDScreen):
         else:
 
             self._open_modal()
+
+        try:
+            self.map_view.show_human_marker(True)
+            self.map_view.set_active_layer(self.ids.track_line)
+        except Exception:
+            pass
 
     def on_leave(self):
 
@@ -628,8 +651,19 @@ class Record(MDScreen):
 
         if self.follow_heading:
 
-            if self.marker_pos:
-                self.map_view.center_on(*self.marker_pos)
+            lat = self.human_position.lat
+            lon = self.human_position.lon
+
+            self.marker_pos = (lat, lon)
+            self.map_view.center_on(lat, lon)
+            self.map_view.zoom = self.map_view.zoom
+
+            heading = CompassManager.heading()
+
+            if heading is not None:
+
+                self.map_view.bearing = heading
+                self.human_position.rot = -heading
 
         else:
 
@@ -779,6 +813,9 @@ class Record(MDScreen):
         line.add_point(lat, lon)
 
         self.marker_pos = (lat, lon)
+
+        if self.follow_heading:
+            self.map_view.center_on(lat, lon)
 
     def _next(self):
 

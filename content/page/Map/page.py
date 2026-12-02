@@ -6,6 +6,8 @@ from kivy.lang import Builder
 from kivy.metrics import dp, sp
 from kivy.properties import BooleanProperty
 from kivy_garden.mapview import MapLayer
+from content._components.MapSurface import MapSurface  # noqa: F401
+from kivymd.app import MDApp
 from kivymd.uix.screen import MDScreen
 
 from content.service.history_manager import HistoryManager, MONTHS
@@ -109,6 +111,13 @@ class Map(MDScreen):
     _latest_id = None
 
     def on_enter(self, *args):
+        try:
+            self.ids.map_view.prepare(MDApp.get_running_app().user_data_dir)
+            self.ids.map_view.show_human_marker(False)
+            self.ids.map_view.set_active_layer(self.ids.history_layer)
+        except Exception:
+            pass
+
         history = HistoryManager.load()
         self.empty = not history
 

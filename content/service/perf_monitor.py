@@ -1,5 +1,6 @@
 import faulthandler
 import functools
+import importlib
 import os
 import threading
 import time
@@ -15,14 +16,24 @@ except Exception:
 
 
 def _cpu_ticks():
-    with open("/proc/self/stat") as f:
-        parts = f.read().rsplit(")", 1)[1].split()
-    return int(parts[11]) + int(parts[12])  # utime + stime
+    try:
+        with open("/proc/self/stat", encoding="utf-8") as f:
+            parts = f.read().rsplit(")", 1)[1].split()
+        return int(parts[11]) + int(parts[12])  # utime + stime
+    except Exception:
+        return 0
 
 
 def _rss_mb():
-    with open("/proc/self/statm") as f:
-        return int(f.read().split()[1]) * _PAGE / 1048576
+    try:
+        with open("/proc/self/statm", encoding="utf-8") as f:
+            return int(f.read().split()[1]) * _PAGE / 1048576
+    except Exception:
+        try:
+            psutil = importlib.import_module("psutil")
+            return psutil.Process().memory_info().rss / 1048576
+        except Exception:
+            return 0.0
 
 
 def _threads():
@@ -68,6 +79,7 @@ class PerfMonitor:
 
         self._t0 = time.monotonic()
         self._c0 = _cpu_ticks()
+        self._cpu_supported = bool(os.path.exists("/proc/self/stat"))
         self._max_dt = 0.0
         self._jank = 0
         self._beat = time.monotonic()
@@ -124,13 +136,19 @@ class PerfMonitor:
             now = time.monotonic()
             c = _cpu_ticks()
 
-            cpu = (c - self._c0) / _TICKS / max(now - self._t0, 1e-6) * 100
+            if self._cpu_supported:
+                cpu = (c - self._c0) / _TICKS / max(now - self._t0, 1e-6) * 100
+                cpu_text = f"cpu={cpu:.0f}%"
+            else:
+                cpu = 0.0
+                cpu_text = "cpu=n/a"
+
             self._t0, self._c0 = now, c
 
             ram = _rss_mb()
 
             line = (
-                f"[PERF] cpu={cpu:.0f}% ram={ram:.0f}MB threads={_threads()} "
+                f"[PERF] {cpu_text} ram={ram:.0f}MB threads={_threads()} "
                 f"maxframe={self._max_dt * 1000:.0f}ms jank={self._jank} "
                 f"fps={Clock.get_fps():.0f}"
             )
