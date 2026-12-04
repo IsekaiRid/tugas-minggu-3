@@ -32,3 +32,14 @@ FileNotFoundError: [Errno 2] No such file or directory: '/proc/self/stat'
 ===== 2026-12-02 14:01:14 =====
 [CLEAN EXIT] 2026-12-02 14:01:14
 
+
+[NATIVE-FAULT-HANDLER AKTIF] 2026-12-02 19:47:14
+===== 2026-12-02 19:47:14 =====
+[SESSION START] 2026-12-02 19:47:14
+
+===== 2026-12-02 19:47:15 =====
+[APP] on_start 2026-12-02 19:47:15
+
+===== 2026-12-02 19:47:23 =====
+[CLEAN EXIT] 2026-12-02 19:47:23
+
