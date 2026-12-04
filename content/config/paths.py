@@ -10,9 +10,9 @@ from pathlib import Path
 
 
 class Paths:
-    SRC_DIR = Path(__file__).resolve().parent.parent
+    SRC_DIR = Path(__file__).resolve().parent.parent.parent
     DATABASE_DIR = Path(
-        os.environ.get("FLET_APP_STORAGE_DATA") or SRC_DIR.parent / "data"
+        os.environ.get("FLET_APP_STORAGE_DATA") or SRC_DIR / "data"
     )
 
     TRACK = "track.jsonl"

@@ -3,8 +3,8 @@ import time
 
 import flet as ft
 
-from jagjag.app import App
-from jagjag.services import crash_log
+from content.page.Manager.page import App
+from content.service import crash_log
 
 
 async def main(page: ft.Page):

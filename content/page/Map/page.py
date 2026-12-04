@@ -3,8 +3,8 @@ import datetime
 import flet as ft
 import flet_map as fm
 
-from jagjag.components.ui import BG, MUTED, ORANGE, txt
-from jagjag.services.history_manager import MONTHS, HistoryManager
+from content._components.ui import BG, MUTED, ORANGE, txt
+from content.service.history_manager import MONTHS, HistoryManager
 
 DEFAULT_CENTER = (-6.9175, 107.6191)
 MIN_ALPHA = 0.12

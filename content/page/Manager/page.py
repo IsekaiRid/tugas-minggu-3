@@ -3,21 +3,26 @@ import importlib
 
 import flet as ft
 import flet_geolocator as fg
-import flet_notifications as fn
 
-from jagjag.components.navbar import NavBar
-from jagjag.components.ui import BG
-from jagjag.paths import Paths
-from jagjag.services import crash_log
-from jagjag.services.alarm_manager import AlarmManager
+# Notifikasi dibuat opsional supaya aplikasi tetap jalan kalau paketnya belum ada.
+try:
+    import flet_notifications as fn
+except ImportError:
+    fn = None
 
-# Halaman dibuat saat pertama kali dibuka (startup ringan, seperti LazyScreenManager).
+from content._components.Navbar import NavBar
+from content._components.ui import BG
+from content.config.paths import Paths
+from content.service import crash_log
+from content.service.alarm_manager import AlarmManager
+
+# Halaman dibuat saat pertama kali dibuka (startup ringan).
 PAGES = {
-    "Home": ("jagjag.pages.home", "HomePage"),
-    "Map": ("jagjag.pages.map", "MapPage"),
-    "Record": ("jagjag.pages.record", "RecordPage"),
-    "Time": ("jagjag.pages.time", "TimePage"),
-    "Profile": ("jagjag.pages.profile", "ProfilePage"),
+    "Home": ("content.page.Home.page", "HomePage"),
+    "Map": ("content.page.Map.page", "MapPage"),
+    "Record": ("content.page.Record.page", "RecordPage"),
+    "Time": ("content.page.Time.page", "TimePage"),
+    "Profile": ("content.page.Profile.page", "ProfilePage"),
 }
 
 
@@ -29,14 +34,21 @@ class App:
         self.is_mobile = page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS)
         self.pages = {}
         self.current = None
-        self._busy = False
+        self._nav_lock = asyncio.Lock()
 
         # layanan (service) Flet
         self.clipboard = ft.Clipboard()
         self.share = ft.Share()
         self.geolocator = fg.Geolocator()  # hanya untuk cek/minta izin
-        self.notifications = fn.Notifications(android_default_icon="@mipmap/ic_launcher")
-        AlarmManager.notifications = self.notifications
+
+        self.notifications = None
+        if fn is not None:
+            self.notifications = fn.Notifications(
+                android_default_icon="@mipmap/ic_launcher"
+            )
+            AlarmManager.notifications = self.notifications
+        else:
+            crash_log.append("[WARN] flet_notifications tidak terinstall, alarm nonaktif")
 
         self.stack = ft.Stack(expand=True)
         self.navbar = NavBar(on_select=self._on_nav)
@@ -59,7 +71,11 @@ class App:
             except Exception:
                 pass
 
-        page.services.extend([self.clipboard, self.share, self.geolocator, self.notifications])
+        services = [self.clipboard, self.share, self.geolocator]
+        if self.notifications is not None:
+            services.append(self.notifications)
+        page.services.extend(services)
+
         page.on_app_lifecycle_state_change = self._on_lifecycle
         page.add(ft.SafeArea(
             expand=True,
@@ -76,10 +92,14 @@ class App:
                 await self.geolocator.request_permission()
             except Exception as e:
                 crash_log.append(f"[PERMISSION ERROR] lokasi: {e!r}")
-            try:
-                await self.notifications.request_permissions()
-            except Exception as e:
-                crash_log.append(f"[PERMISSION ERROR] notifikasi: {e!r}")
+            if self.notifications is not None:
+                try:
+                    await self.notifications.request_permissions()
+                except Exception as e:
+                    crash_log.append(f"[PERMISSION ERROR] notifikasi: {e!r}")
+
+        if self.notifications is None:
+            return
 
         data = Paths.read_json(Paths.SCHEDULES)
         for item in data if isinstance(data, list) else []:
@@ -109,17 +129,39 @@ class App:
     async def navigate(self, name):
         if name == self.current or name not in PAGES:
             return
-        old = self.pages.get(self.current)
-        if old:
-            await old.on_leave()
-            old.view.visible = False
 
-        obj = self._get_page(name)
-        obj.view.visible = True
-        self.current = name
-        self.navbar.select(name, notify=False)
-        self.page.update()
-        await obj.on_enter()
+        async with self._nav_lock:
+            if name == self.current:
+                return
+
+            # Buat halaman baru DULU. Kalau gagal, halaman lama tetap tampil.
+            try:
+                obj = self._get_page(name)
+            except Exception as e:
+                import traceback
+                crash_log.append(f"[NAV ERROR] {name}\n{traceback.format_exc()}")
+                self.snack(f"Gagal membuka {name}: {e!r}")
+                if self.current:
+                    self.navbar.select(self.current, notify=False)
+                return
+
+            old = self.pages.get(self.current)
+            if old:
+                try:
+                    await old.on_leave()
+                except Exception as e:
+                    crash_log.append(f"[NAV] on_leave {self.current}: {e!r}")
+                old.view.visible = False
+
+            obj.view.visible = True
+            self.current = name
+            self.navbar.select(name, notify=False)
+            self.page.update()
+
+            try:
+                await obj.on_enter()
+            except Exception as e:
+                crash_log.append(f"[NAV] on_enter {name}: {e!r}")
 
     def snack(self, message):
         self.page.show_dialog(ft.SnackBar(ft.Text(message)))

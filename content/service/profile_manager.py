@@ -1,7 +1,7 @@
 import os
 from datetime import date, datetime
 
-from jagjag.paths import Paths
+from content.config.paths import Paths
 
 
 class Profiles:

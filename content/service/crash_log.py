@@ -2,7 +2,7 @@
 import re
 import time
 
-from jagjag.paths import Paths
+from content.config.paths import Paths
 
 MAX_CHARS = 200000
 MAX_SHARE_CHARS = 100000

@@ -2,13 +2,13 @@ from datetime import date, datetime
 
 import flet as ft
 
-from jagjag.components.ui import (
+from content._components.ui import (
     ACCENT, BG, CARD, DIVIDER, ERROR, ICON_BG, MUTED, ORANGE, SOFT, SOFT_ORANGE,
     SURFACE, TEXT, button, card, icon_badge, number_filter, outlined_field, txt,
 )
-from jagjag.services import crash_log
-from jagjag.services.profile_manager import Profiles
-from jagjag.util.math_body_health import BodyMath
+from content.service import crash_log
+from content.service.profile_manager import Profiles
+from content.util.math_body_health import BodyMath
 
 MIN_BERAT, MAX_BERAT = 1, 500
 MIN_TINGGI, MAX_TINGGI = 30, 272
@@ -156,13 +156,34 @@ class ProfilePage:
                 fn()
             return handler
 
+        def menu_button(label, icon, on_click):
+            return ft.FilledTonalButton(
+                label,
+                icon=icon,
+                on_click=on_click,
+                height=48,
+                style=ft.ButtonStyle(
+                    shape=ft.RoundedRectangleBorder(radius=14),
+                ),
+            )
+
         page.show_dialog(ft.AlertDialog(
-            bgcolor=SURFACE, title=ft.Text("Pengaturan"),
-            content=ft.Column([
-                ft.FilledTonalButton("Edit user", on_click=go(self._open_edit), expand=True),
-                ft.FilledTonalButton(f"Crash log ({jumlah})" if jumlah else "Crash log",
-                                     on_click=go(self._open_crash), expand=True),
-            ], tight=True, spacing=10, width=300),
+            bgcolor=SURFACE,
+            title=ft.Text("Pengaturan"),
+            content=ft.Column(
+                [
+                    menu_button("Edit user", ft.Icons.EDIT_OUTLINED, go(self._open_edit)),
+                    menu_button(
+                        f"Crash log ({jumlah})" if jumlah else "Crash log",
+                        ft.Icons.BUG_REPORT_OUTLINED,
+                        go(self._open_crash),
+                    ),
+                ],
+                tight=True,
+                spacing=10,
+                width=300,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            ),
             actions=[ft.TextButton("Tutup", on_click=lambda e: page.pop_dialog())],
         ))
 

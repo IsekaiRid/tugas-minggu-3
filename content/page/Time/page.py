@@ -1,11 +1,11 @@
 import flet as ft
 
-from jagjag.components.ui import (
+from content._components.ui import (
     ACCENT, BG, CARD, ERROR, ICON_BG, MUTED, TEXT, button, card, icon_badge,
     number_filter, outlined_field, txt,
 )
-from jagjag.paths import Paths
-from jagjag.services.alarm_manager import AlarmManager
+from content.config.paths import Paths
+from content.service.alarm_manager import AlarmManager
 
 DEFAULT_TIMES = {
     1: ["08:00"],

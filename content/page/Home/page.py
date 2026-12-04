@@ -3,12 +3,12 @@ from datetime import date, datetime
 
 import flet as ft
 
-from jagjag.components.ui import (
+from content._components.ui import (
     ACCENT, BG, CARD, DIVIDER, ERROR, ICON_BG, MUTED, ORANGE, SOFT, TEXT,
     button, card, icon_badge, number_filter, outlined_field, section_label, txt,
 )
-from jagjag.services.profile_manager import Profiles
-from jagjag.services.weather_manager import WeatherManager
+from content.service.profile_manager import Profiles
+from content.service.weather_manager import WeatherManager
 
 
 def _num(value, suffix=""):

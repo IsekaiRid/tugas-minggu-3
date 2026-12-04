@@ -1,8 +1,8 @@
 import math
 import time
 
-from jagjag.util.math_location import path_length
-from jagjag.paths import Paths
+from content.util.math_location import path_length
+from content.config.paths import Paths
 
 DAYS = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun",

@@ -1,72 +1,580 @@
-# JAGJAG – Health & Fitness Tracker (versi Flet)
+# 🏃 JAGJAG – Health & Fitness Tracker
 
-Port dari versi Kivy/KivyMD ke **Flet 1.1.4** (Flutter + Python). Fitur sama:
-rekam rute GPS, riwayat di peta, cuaca BMKG, profil + IMT, jadwal pengingat makan,
-dan crash log di dalam aplikasi.
+**Flet Edition | Version 1.0.0**
 
-## Struktur
+JAGJAG merupakan aplikasi *Health & Fitness Tracker* berbasis Python dan Flet yang dirancang untuk membantu pengguna memantau aktivitas fisik, merekam perjalanan menggunakan GPS, mengelola informasi kesehatan, serta membangun kebiasaan hidup sehat.
+
+---
+
+## 📌 Deskripsi Proyek
+
+JAGJAG adalah aplikasi lintas platform yang mendukung Android dan Desktop dengan menggunakan **Python dan Flet 1.1.4** sebagai teknologi utama.
+
+Aplikasi ini menyediakan berbagai fitur, mulai dari perekaman aktivitas berjalan secara real-time, visualisasi rute perjalanan melalui peta interaktif, informasi cuaca dari BMKG, pengelolaan profil kesehatan, hingga pengingat jadwal makan.
+
+Proyek ini merupakan pengembangan lanjutan dari versi sebelumnya yang menggunakan Kivy/KivyMD. Migrasi ke Flet dilakukan untuk menghadirkan pendekatan antarmuka berbasis Flutter dengan pengalaman penggunaan yang lebih modern dan responsif.
+
+### Informasi Proyek
+
+| Informasi | Keterangan |
+|---|---|
+| Nama | JAGJAG |
+| Kategori | Health & Fitness Application |
+| Platform | Android & Desktop |
+| Bahasa Pemrograman | Python |
+| Framework | Flet 1.1.4 |
+| Versi | 1.0.0 |
+| Status | Development |
+
+---
+
+## 👨‍💻 Tim Developer
+
+| Nama | Peran |
+|---|---|
+| Refly | Project Manager dan Rancangan Konsep |
+| Ridhwan Sulaiman Suzana | Programmer Project |
+| Arif | Flowchart |
+| Dinarvadila | Poster |
+| Ryokelviano | QA Testing APK |
+| Naufal | Dokumentasi README |
+| Vania Gita Puji Astuik | Editing dan Video |
+
+---
+
+## 🎯 Tujuan Proyek
+
+1. Membantu pengguna merekam dan memantau aktivitas berjalan maupun olahraga secara real-time.
+2. Menyediakan informasi profil pengguna beserta perhitungan indikator tubuh, seperti umur dan Indeks Massa Tubuh (IMT).
+3. Mendukung kebiasaan hidup sehat melalui pengelolaan jadwal pengingat makan.
+4. Menyediakan informasi cuaca dari BMKG sebagai referensi sebelum melakukan aktivitas di luar ruangan.
+5. Mengembangkan aplikasi kesehatan yang dapat digunakan melalui perangkat Android maupun Desktop.
+
+---
+
+## 🚀 Fitur Utama
+
+### 1. GPS Activity Tracking
+- Perekaman lokasi pengguna secara real-time.
+- Marker lokasi dengan animasi pergerakan yang halus (*smooth glide*).
+- Visualisasi perjalanan menggunakan polyline.
+- Penghitungan jarak dan durasi aktivitas.
+- Deteksi waktu berhenti otomatis (*auto-pause*).
+- Pemisahan segmen perjalanan berdasarkan kondisi pergerakan.
+
+### 2. Interactive Map
+- Menampilkan peta interaktif.
+- Menampilkan riwayat perjalanan pengguna.
+- Visualisasi jalur perjalanan berdasarkan koordinat GPS.
+- Kompas dan indikator arah pergerakan.
+- Mode tampilan North-up dan Heading-up.
+
+### 3. Weather Information
+- Informasi kondisi cuaca dari BMKG.
+- Menampilkan prakiraan cuaca.
+- Pengambilan data secara asynchronous.
+- Penyimpanan cache untuk membantu penggunaan ketika koneksi internet terputus.
+
+### 4. Health Profile
+- Pengelolaan nama pengguna.
+- Tanggal lahir.
+- Berat badan.
+- Tinggi badan.
+- Perhitungan umur otomatis.
+- Perhitungan Indeks Massa Tubuh (IMT).
+- Kategori IMT berdasarkan hasil perhitungan.
+
+### 5. Meal Reminder
+- Membuat jadwal pengingat makan.
+- Mengatur nama jadwal.
+- Mengatur waktu pengingat.
+- Integrasi dengan layanan notifikasi.
+
+### 6. Crash Log & Bug Monitoring
+- Pencatatan error aplikasi.
+- Penyimpanan traceback.
+- Menampilkan laporan error dalam format log.
+- Memeriksa permasalahan aplikasi melalui halaman Profile.
+- Menyalin laporan error untuk kebutuhan debugging.
+
+---
+
+## 🛠️ Teknologi yang Digunakan
+
+| Teknologi | Kegunaan |
+|---|---|
+| Python | Bahasa pemrograman utama |
+| Flet 1.1.4 | Framework antarmuka berbasis Flutter |
+| flet-map | Rendering peta interaktif |
+| flet-geolocator | Pengambilan lokasi GPS |
+| BMKG API | Pengambilan informasi cuaca |
+| JSON | Penyimpanan data lokal |
+| pyproject.toml | Konfigurasi proyek dan dependensi |
+| Flet CLI | Proses build aplikasi Android |
+
+Konfigurasi aplikasi, termasuk informasi paket, versi, dependensi, izin perangkat, dan pengaturan build Android, dikelola melalui file `pyproject.toml`.
+
+---
+
+## 📂 Struktur Folder
 
 ```text
-.
-├── pyproject.toml          # dependensi + konfigurasi build APK (pengganti buildozer.spec)
-├── requirements.txt        # untuk menjalankan di PC
-├── data/                   # data contoh untuk desktop
-├── tests/                  # uji logika + uji asap UI
-└── src/
-    ├── main.py             # titik masuk (hook crash, lalu App)
-    ├── assets/             # font, ikon, icon.png (ikon app), splash.png
-    └── jagjag/
-        ├── app.py          # cangkang: navigasi lazy, layanan, lifecycle
-        ├── paths.py        # lokasi data + baca/tulis JSON
-        ├── components/     # navbar kustom, helper UI
-        ├── pages/          # home, map, record, time, profile
-        ├── services/       # tracker (filter GPS), cuaca, profil, riwayat, alarm, crash_log
-        └── util/           # perhitungan jarak, umur, IMT
+JAGJAG/
+│
+├── main.py
+├── pyproject.toml
+├── requirements.txt
+├── README.md
+│
+├── assets/
+│   ├── fonts/
+│   ├── icons/
+│   ├── icon.png
+│   └── splash.png
+│
+├── data/
+│   └── (Penyimpanan data Desktop)
+│
+└── content/
+    │
+    ├── _components/
+    │   └── (Komponen UI bersama)
+    │
+    ├── config/
+    │   └── (Konfigurasi dan pengelolaan path)
+    │
+    ├── page/
+    │   │
+    │   ├── Home/
+    │   │   └── page.py
+    │   │
+    │   ├── Manager/
+    │   │   └── page.py
+    │   │
+    │   ├── Map/
+    │   │   └── page.py
+    │   │
+    │   ├── Profile/
+    │   │   └── page.py
+    │   │
+    │   ├── Record/
+    │   │   └── page.py
+    │   │
+    │   └── Time/
+    │       └── page.py
+    │
+    ├── service/
+    │   ├── tracker.py
+    │   ├── heading.py
+    │   ├── history_manager.py
+    │   ├── weather_manager.py
+    │   ├── profile_manager.py
+    │   ├── alarm_manager.py
+    │   └── crash_log.py
+    │
+    └── util/
+        └── (Utilitas perhitungan dan pengolahan data)
 ```
 
-## Menjalankan di PC
+**Keterangan:**
 
-```bash
-python -m venv .venv && source .venv/bin/activate   # Windows: .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-flet run src/main.py        # atau: python src/main.py
-python -m pytest -q         # opsional: jalankan uji
+- `main.py`: Titik masuk utama aplikasi.
+- `assets/`: Menyimpan aset visual seperti font, ikon, dan gambar.
+- `content/_components/`: Menyimpan komponen antarmuka yang digunakan bersama.
+- `content/config/`: Mengelola konfigurasi dan lokasi penyimpanan data.
+- `content/page/`: Menyimpan seluruh halaman aplikasi.
+- `content/service/`: Menyimpan layanan utama untuk pengolahan data dan aktivitas aplikasi.
+- `content/util/`: Menyimpan fungsi utilitas pendukung.
+
+Setiap halaman dikelola melalui `Manager` sebagai pusat navigasi dan pengelolaan shared context aplikasi.
+
+---
+
+## 🔄 Alur Kerja Aplikasi
+
+1. `main.py` menginisialisasi aplikasi Flet dan sistem pencatatan error.
+2. `Manager` menyiapkan context bersama, termasuk navigasi, platform, dan layanan aplikasi.
+3. Halaman Home ditampilkan sebagai halaman awal.
+4. Pengguna dapat berpindah ke halaman Map, Record, Time, dan Profile melalui navigasi.
+5. Aplikasi meminta izin lokasi dan notifikasi ketika diperlukan pada perangkat Android.
+6. Setiap layanan menjalankan tugas sesuai kebutuhan halaman.
+7. Apabila terjadi error, sistem mencatat informasi kesalahan ke dalam `crash.log`.
+
+---
+
+## 🛰️ Alur Perekaman GPS
+
+Berikut gambaran proses perekaman aktivitas:
+
+```mermaid
+flowchart TD
+    A([Buka Record]) --> B[Tampilkan Dialog Start]
+
+    B -->|Back| X[Kembali ke Home]
+    B -->|Start| C{Platform Mobile?}
+
+    C -->|Tidak| D[Simulasi simulate_walk]
+    C -->|Ya| E{Izin Lokasi dan GPS Aktif?}
+
+    E -->|Tidak| F[Tampilkan Peringatan]
+    E -->|Ya| G[Jalankan flet_geolocator]
+
+    G --> H[Terima Data Lokasi GPS]
+    D --> I[Pipeline Tracker]
+    H --> I
+
+    I --> J[Filter dan Haluskan Koordinat]
+    J --> K{Jeda atau Segmen Baru?}
+
+    K -->|Ya| L[Buat Segmen Polyline Baru]
+    K -->|Tidak| M[Tambahkan Titik ke Segmen Aktif]
+
+    L --> N[Update Peta dan Marker]
+    M --> N
+
+    N --> O{STOP Ditekan 2 Kali?}
+
+    O -->|Belum| G
+    O -->|Ya| P[Hentikan GPS dan Flush Pipeline]
+
+    P --> Q{Rute Memenuhi Syarat?}
+
+    Q -->|Tidak| R[Rute Tidak Disimpan]
+    Q -->|Ya| S[Hitung Jarak dan Durasi]
+
+    S --> T[Simpan ke history.json]
+    T --> U([Kembali ke Home])
 ```
 
-Di PC lokasi GPS **disimulasikan** di sekitar Bandung (jalan, berhenti 15 detik, sinyal hilang 20 detik).
+### Detail Implementasi GPS
 
-## Membangun APK
+**Android**
 
-Butuh JDK 17 dan Android SDK (Flet mengunduh Flutter sendiri).
+Pada perangkat Android, `RecordPage` menggunakan `flet-geolocator` untuk mengambil informasi lokasi secara real-time.
 
-```bash
-flet build apk -v
-```
+Data yang diterima meliputi:
 
-Hasilnya ada di `build/apk/`. Izin Android dan arsitektur diatur di `pyproject.toml`.
+- Latitude dan longitude.
+- Akurasi lokasi.
+- Kecepatan pergerakan.
+- Heading atau arah pergerakan.
 
-## Pemetaan Kivy → Flet
+Data tersebut diteruskan ke `Pipeline` pada `tracker.py` untuk diproses lebih lanjut, termasuk penyaringan koordinat, deteksi jeda otomatis, dan pemisahan segmen perjalanan.
 
-| Kivy / KivyMD | Flet |
+Marker lokasi menggunakan interpolasi animasi (*glide*) agar perpindahan posisi terlihat lebih halus.
+
+**Desktop**
+
+Pada platform Desktop, aplikasi menggunakan `simulate_walk` untuk menghasilkan koordinat simulasi.
+
+Dengan demikian, alur perekaman, timer, visualisasi polyline, serta penyimpanan riwayat dapat diuji tanpa memerlukan perangkat GPS fisik.
+
+---
+
+## 📱 Penjelasan Halaman Aplikasi
+
+### 1. Home
+
+Lokasi: `content/page/Home/page.py`
+
+Halaman utama yang menampilkan ringkasan informasi pengguna dan kondisi cuaca.
+
+Fungsi utama:
+
+- Menampilkan informasi cuaca BMKG.
+- Menampilkan prakiraan cuaca.
+- Mengakses informasi profil pengguna.
+- Menjadi halaman awal navigasi aplikasi.
+
+Data cuaca diambil secara asynchronous dan memanfaatkan cache lokal ketika koneksi internet tidak tersedia.
+
+### 2. Map
+
+Lokasi: `content/page/Map/page.py`
+
+Halaman untuk melihat riwayat perjalanan yang telah direkam.
+
+Fungsi utama:
+
+- Menampilkan daftar riwayat aktivitas.
+- Memvisualisasikan rute perjalanan.
+- Menampilkan polyline berdasarkan koordinat.
+- Memusatkan peta pada rute yang dipilih.
+
+Pengelolaan data dilakukan melalui `HistoryManager`.
+
+### 3. Record
+
+Lokasi: `content/page/Record/page.py`
+
+Halaman untuk melakukan perekaman aktivitas fisik secara langsung.
+
+Fungsi utama:
+
+- Menampilkan peta real-time.
+- Merekam koordinat GPS.
+- Menampilkan marker posisi pengguna.
+- Menggambar jalur perjalanan berwarna oranye.
+- Menampilkan timer aktivitas.
+- Menampilkan status sinyal GPS.
+- Menampilkan indikator kompas.
+- Mendukung mode North-up dan Heading-up.
+- Menyediakan tombol STOP dengan konfirmasi tekan dua kali.
+
+### 4. Time
+
+Lokasi: `content/page/Time/page.py`
+
+Halaman pengelolaan jadwal pengingat makan.
+
+Fungsi utama:
+
+- Menambahkan jadwal makan.
+- Mengatur nama pengingat.
+- Mengatur waktu pengingat.
+- Memvalidasi input jadwal.
+- Mengintegrasikan jadwal dengan layanan alarm dan notifikasi.
+
+### 5. Profile
+
+Lokasi: `content/page/Profile/page.py`
+
+Halaman pengelolaan informasi kesehatan pengguna.
+
+Fungsi utama:
+
+- Menampilkan informasi biodata.
+- Mengatur tanggal lahir.
+- Mengatur berat dan tinggi badan.
+- Menghitung umur secara otomatis.
+- Menghitung Indeks Massa Tubuh (IMT).
+- Menampilkan kategori IMT.
+- Mengakses pengaturan aplikasi.
+- Membuka Crash Log untuk memeriksa error.
+
+---
+
+## 🧩 Service dan Utilitas
+
+| Modul | Fungsi |
 |---|---|
-| `.kv` + `MDScreenManager` + lazy screen | Kontrol Python, `Stack` + `visible`, halaman dibuat saat pertama dibuka |
-| `kivy_garden.mapview` + Canvas | `flet-map` (`Map`, `PolylineLayer`, `MarkerLayer`) |
-| Service Android + pyjnius + `track.jsonl` | `flet-geolocator` + foreground service bawaan, callback langsung ke `Pipeline` |
-| `AlarmClock` intent | `flet-notifications`: notifikasi harian terjadwal |
-| Sensor kompas (rotation vector) | Heading dari GPS (`HeadingFilter`) |
-| `requests` | `urllib` + `certifi` di thread |
-| `Clipboard` / intent share | `ft.Clipboard` / `ft.Share` |
-| `buildozer.spec` | `pyproject.toml` |
+| `tracker.py` | Mengelola Pipeline GPS, filter koordinat, deteksi jeda, segmentasi rute, dan simulasi Desktop. |
+| `heading.py` | Mengelola HeadingFilter dan pengolahan arah mata angin. |
+| `history_manager.py` | Menghitung jarak, durasi aktivitas, membersihkan koordinat, dan menyimpan riwayat. |
+| `weather_manager.py` | Mengambil, memproses, dan menyimpan cache informasi cuaca BMKG. |
+| `profile_manager.py` | Mengelola data profil pengguna. |
+| `alarm_manager.py` | Mengelola jadwal pengingat dan integrasi notifikasi. |
+| `crash_log.py` | Menangkap dan menyimpan error aplikasi. |
+| `content/config/` | Mengelola konfigurasi dan penyimpanan data. |
+| `content/util/` | Menyediakan fungsi perhitungan geografis dan kesehatan. |
 
-Filter GPS (`Pipeline`), BMKG, `HistoryManager`, `Profiles`, `BodyMath` dipindah dengan logika yang sama.
-Format `history.json`, `profiles.json`, `schedules.json` tidak berubah, jadi data lama tetap terbaca.
+---
 
-## Perbedaan & batasan yang perlu diketahui
+## 💾 Sistem Penyimpanan Data
 
-- **Belum diuji di HP.** Kode diuji di PC (logika + uji asap UI dengan page palsu). Bangun APK dan coba rekam di perangkat sebelum dipakai.
-- **Heading-up memakai arah GPS**, jadi hanya akurat saat bergerak (> 1 m/detik). Flet belum punya akses sensor kompas.
-- **Pengingat makan berupa notifikasi, bukan alarm jam.** Agar tepat waktu, izinkan "Alarm & pengingat" untuk aplikasi di pengaturan Android; tanpa itu waktunya bisa meleset beberapa menit.
-- **Perekaman di latar belakang** memakai foreground service milik plugin geolocator (ada notifikasi tetap). Proses Python ikut hidup selama service aktif; titik juga ditulis ke `track.jsonl` sebagai cadangan.
-- **Tidak ada cache tile peta di disk** (versi Kivy punya `map_cache`), jadi peta butuh internet.
-- Dihapus: `PerfMonitor` (alat debug performa), animasi marker antar titik, dan skala marker mengikuti zoom.
-- Mode navbar "record" tidak dibawa karena di kode Kivy tidak pernah diaktifkan.
+JAGJAG menggunakan JSON sebagai format penyimpanan data lokal.
+
+Lokasi penyimpanan disesuaikan dengan platform yang digunakan:
+
+- **Desktop:** Data disimpan pada direktori `data/` di root proyek.
+- **Android:** Data disimpan pada direktori privat aplikasi.
+
+### Daftar Data
+
+| File | Keterangan |
+|---|---|
+| `profiles.json` | Menyimpan informasi profil pengguna. |
+| `schedules.json` | Menyimpan jadwal pengingat makan. |
+| `history.json` | Menyimpan riwayat aktivitas dan koordinat perjalanan. |
+| `crash.log` | Menyimpan informasi error dan traceback aplikasi. |
+
+Contoh struktur data profil:
+
+```json
+{
+    "nama": "Pengguna",
+    "tanggal_lahir": "01/01/2005",
+    "berat_badan": 60,
+    "tinggi_badan": 170
+}
+```
+
+---
+
+## 💻 Instalasi dan Menjalankan Aplikasi Desktop
+
+Versi Desktop dapat digunakan untuk menguji antarmuka dan sebagian besar alur aplikasi tanpa perangkat Android.
+
+### Prasyarat
+
+- Python 3.11 atau lebih baru.
+- Git (opsional).
+- Koneksi internet untuk memuat peta dan informasi cuaca BMKG.
+
+Periksa versi Python:
+
+```powershell
+python --version
+```
+
+### 1. Clone Repository
+
+```powershell
+git clone -b flet-version https://github.com/IsekaiRid/tugas-minggu-3.git
+
+cd tugas-minggu-3
+```
+
+Jika sudah memiliki folder proyek, langsung buka terminal pada direktori yang berisi `main.py` dan `pyproject.toml`.
+
+### 2. Membuat Virtual Environment
+
+**Windows (PowerShell)**
+
+```powershell
+python -m venv .venv
+
+.\.venv\Scripts\Activate.ps1
+```
+
+**Linux / macOS**
+
+```bash
+python3 -m venv .venv
+
+source .venv/bin/activate
+```
+
+### 3. Menginstal Dependensi
+
+```bash
+python -m pip install --upgrade pip
+
+python -m pip install -r requirements.txt
+```
+
+### 4. Menjalankan Aplikasi
+
+```bash
+python main.py
+```
+
+Aplikasi akan dijalankan melalui jendela Desktop.
+
+### 5. Pengujian Fitur
+
+Berikut langkah pengujian fitur pada Desktop:
+
+1. **Profile:** Buat profil dengan mengisi nama, tanggal lahir, berat badan, dan tinggi badan.
+2. **Home:** Periksa informasi cuaca dan prakiraan BMKG.
+3. **Record:** Tekan Start untuk menjalankan simulasi aktivitas berjalan.
+4. **STOP:** Tekan tombol STOP dua kali untuk mengakhiri aktivitas.
+5. **Map:** Periksa apakah rute yang telah direkam tersimpan dalam riwayat.
+6. **Time:** Tambahkan jadwal pengingat makan.
+7. **Profile:** Periksa kembali data pengguna dan menu Crash Log.
+
+### Keterbatasan Desktop
+
+- GPS menggunakan koordinat simulasi melalui `simulate_walk`.
+- Tidak menggunakan sensor GPS perangkat keras.
+- Sensor kompas perangkat keras tidak aktif.
+- Alarm sistem Android tidak tersedia pada mode Desktop.
+
+---
+
+## 📦 Build Aplikasi Android (APK)
+
+Proyek menggunakan Flet CLI untuk membangun aplikasi Android.
+
+### Persyaratan Build
+
+- Python.
+- Flutter SDK.
+- Android SDK.
+- Konfigurasi dependensi pada `pyproject.toml`.
+
+### Perintah Build
+
+Jalankan perintah berikut dari direktori utama proyek:
+
+```bash
+flet build apk
+```
+
+Proses build akan mengunduh dan menyiapkan komponen yang diperlukan sesuai konfigurasi lingkungan build.
+
+Hasil build APK dapat ditemukan pada direktori:
+
+```text
+build/
+└── apk/
+```
+
+Pastikan konfigurasi package name, permission, versi aplikasi, dan dependensi Android telah disesuaikan sebelum melakukan build.
+
+---
+
+## 🐞 Debugging dan Pemeriksaan Error
+
+JAGJAG menyediakan sistem pencatatan error untuk membantu proses identifikasi masalah aplikasi.
+
+### 1. Melalui Aplikasi
+
+1. Buka halaman Profile.
+2. Masuk ke menu pengaturan.
+3. Buka Crash Log / Check Bug.
+4. Periksa informasi error.
+5. Salin laporan untuk kebutuhan debugging.
+
+### 2. Melalui Desktop
+
+File log tersedia pada direktori utama proyek:
+
+```text
+JAGJAG/
+├── main.py
+├── crash.log
+└── README.md
+```
+
+### 3. Melalui Android ADB
+
+Hubungkan perangkat Android menggunakan USB Debugging.
+
+Bersihkan log sebelumnya:
+
+```bash
+adb logcat -c
+```
+
+Kemudian tampilkan log yang berkaitan dengan aplikasi:
+
+```bash
+adb logcat | grep -iE "python|flutter|flet"
+```
+
+Pada Windows PowerShell, alternatifnya:
+
+```powershell
+adb logcat | Select-String "python|flutter|flet"
+```
+
+---
+
+## 🔒 Privasi dan Penyimpanan
+
+JAGJAG menggunakan penyimpanan lokal berbasis JSON untuk menyimpan informasi profil, jadwal pengingat, dan riwayat aktivitas.
+
+Data lokasi GPS merupakan bagian dari proses perekaman perjalanan dan disimpan sebagai informasi riwayat aktivitas.
+
+Pada Android, penyimpanan menggunakan direktori privat aplikasi.
+
+---
+
+## 📄 Lisensi
+
+Proyek JAGJAG dikembangkan untuk tujuan pembelajaran, pengembangan perangkat lunak, dan implementasi teknologi pada bidang kesehatan dan kebugaran.
+
+---
+
+**JAGJAG – Track Your Movement, Build a Healthier Life.**

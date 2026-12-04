@@ -9,7 +9,7 @@ from datetime import datetime
 
 import flet as ft
 
-from jagjag.paths import Paths
+from content.config.paths import Paths
 
 API_URL = "https://api.bmkg.go.id/publik/prakiraan-cuaca"
 DEFAULT_ADM4 = "32.73.01.1004"

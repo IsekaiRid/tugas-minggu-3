@@ -1,6 +1,6 @@
 import flet as ft
 
-from jagjag.components.ui import ORANGE, SURFACE
+from content._components.ui import ORANGE, SURFACE
 
 ITEMS = (
     ("Home", "home"),

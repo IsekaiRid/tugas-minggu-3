@@ -11,8 +11,8 @@ import os
 import random
 import time
 
-from jagjag.paths import Paths
-from jagjag.util.math_location import distance_m, is_valid_coord
+from content.config.paths import Paths
+from content.util.math_location import distance_m, is_valid_coord
 
 MAX_ACCURACY = 40.0
 FIRST_FIX_ACCURACY = 80.0
