@@ -33,7 +33,7 @@ Proyek ini merupakan pengembangan lanjutan dari versi sebelumnya yang menggunaka
 | Nama | Peran |
 |---|---|
 | Refly | Project Manager dan Rancangan Konsep |
-| Ridhwan Sulaiman Suzana | Programmer Project |
+| Ridhwan Sulaiman Suzana | Programmer Project dan Project Manager|
 | Arif | Flowchart |
 | Dinarvadila | Poster |
 | Ryokelviano | QA Testing APK |
