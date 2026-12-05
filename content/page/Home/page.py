@@ -24,24 +24,71 @@ _FETCH_PARAMS = inspect.signature(WeatherManager.fetch).parameters
 _FETCH_HAS_COORDS = "lat" in _FETCH_PARAMS and "lon" in _FETCH_PARAMS
 
 
+async def ensure_geo(ctx):
+    """Pastikan Geolocator terdaftar di page.services sebelum dipakai.
+
+    Tanpa ini, semua `await geo...` bisa menggantung tanpa error.
+    """
+    geo = getattr(ctx, "geolocator", None)
+    if geo is None:
+        geo = getattr(ctx, "_geo_ready", None)
+    if geo is None:
+        geo = fg.Geolocator()
+        try:
+            ctx.geolocator = geo
+        except Exception:
+            ctx._geo_ready = geo
+    if geo not in ctx.page.services:
+        ctx.page.services.append(geo)
+        ctx.page.update()
+        await asyncio.sleep(0.5)  # beri waktu service terpasang di sisi Flutter
+    return geo
+
+
 async def _read_gps(ctx):
     """Baca posisi GPS satu kali. Hasil: (lat, lon) atau None."""
-    geo = ctx.geolocator
-    status = await geo.get_permission_status()
+    geo = await ensure_geo(ctx)
+    print("[gps] geolocator siap")
+
+    status = await asyncio.wait_for(geo.get_permission_status(), 5)
     if status in (
         fg.GeolocatorPermissionStatus.DENIED,
         fg.GeolocatorPermissionStatus.UNABLE_TO_DETERMINE,
     ):
-        status = await geo.request_permission()
+        print("[gps] minta izin...")
+        # beri waktu cukup supaya user sempat menjawab dialog izin
+        status = await asyncio.wait_for(geo.request_permission(), 30)
     if status in (
         fg.GeolocatorPermissionStatus.DENIED,
         fg.GeolocatorPermissionStatus.DENIED_FOREVER,
         fg.GeolocatorPermissionStatus.UNABLE_TO_DETERMINE,
     ):
+        print("[gps] izin ditolak:", status)
         return None
-    if not await geo.is_location_service_enabled():
+
+    print("[gps] cek GPS aktif...")
+    if not await asyncio.wait_for(geo.is_location_service_enabled(), 5):
+        print("[gps] GPS mati")
         return None
-    pos = await asyncio.wait_for(geo.get_current_position(), GPS_TIMEOUT)
+
+    # Cuaca tidak butuh akurasi tinggi: LOW jauh lebih cepat dapat fix
+    print("[gps] ambil posisi...")
+    pos = None
+    try:
+        pos = await asyncio.wait_for(
+            geo.get_current_position(
+                configuration=fg.GeolocatorConfiguration(
+                    accuracy=fg.GeolocatorPositionAccuracy.LOW
+                )
+            ),
+            GPS_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        print("[gps] timeout, coba posisi terakhir")
+        try:
+            pos = await asyncio.wait_for(geo.get_last_known_position(), 5)
+        except Exception as e:
+            print("[gps] posisi terakhir gagal:", repr(e))
     return (pos.latitude, pos.longitude) if pos else None
 
 

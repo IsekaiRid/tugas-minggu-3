@@ -7,6 +7,7 @@ import flet_geolocator as fg
 import flet_map as fm
 
 from content._components.ui import BG, ERROR, MUTED, ORANGE, SURFACE, button, txt
+from content.page.Home.page import ensure_geo  # sesuaikan path dengan lokasi home.py
 from content.page.Map.page import DEFAULT_CENTER, make_tile_layer
 from content.service.heading import HeadingFilter
 from content.service.history_manager import HistoryManager
@@ -380,14 +381,16 @@ class RecordPage:
     async def _preflight(self):
         if not self.ctx.is_mobile:
             return True, ""
-        geo = self.ctx.geolocator
         try:
-            status = await geo.get_permission_status()
+            geo = await ensure_geo(self.ctx)
+            print("[record] cek izin...")
+            status = await asyncio.wait_for(geo.get_permission_status(), 5)
             if status in (
                 fg.GeolocatorPermissionStatus.DENIED,
                 fg.GeolocatorPermissionStatus.UNABLE_TO_DETERMINE,
             ):
-                status = await geo.request_permission()
+                print("[record] minta izin...")
+                status = await asyncio.wait_for(geo.request_permission(), 30)
             if status == fg.GeolocatorPermissionStatus.DENIED_FOREVER:
                 return False, "Izin lokasi ditolak permanen. Aktifkan lewat Pengaturan aplikasi."
             if status in (
@@ -395,15 +398,21 @@ class RecordPage:
                 fg.GeolocatorPermissionStatus.UNABLE_TO_DETERMINE,
             ):
                 return False, "Izin lokasi diperlukan untuk merekam."
-            if not await geo.is_location_service_enabled():
+            print("[record] cek GPS aktif...")
+            if not await asyncio.wait_for(geo.is_location_service_enabled(), 5):
                 return False, "GPS mati. Nyalakan lokasi dulu, lalu tekan Start lagi."
+        except asyncio.TimeoutError:
+            print("[record] preflight timeout")
+            return False, "Layanan lokasi tidak merespons. Tutup lalu buka ulang aplikasi."
         except Exception as e:
             print("[record] cek izin/GPS error:", repr(e))
             return False, "Gagal memeriksa izin atau GPS."
 
         if self.ctx.notifications is not None:
             try:
-                await self.ctx.notifications.request_permissions()
+                await asyncio.wait_for(
+                    self.ctx.notifications.request_permissions(), 5
+                )
             except Exception:
                 pass
         return True, ""
@@ -487,6 +496,7 @@ class RecordPage:
         )
         self.ctx.page.services.append(self.geo)
         self.ctx.page.update()
+        print("[record] stream GPS dipasang")
 
     def _stop_stream(self):
         if self.geo is not None:
@@ -498,24 +508,29 @@ class RecordPage:
             self.geo = None
 
     def _on_geo_error(self, e):
-        self.gps_status = f"GPS error: {str(e.data)[:60]}"
+        print("[record] geo error:", repr(getattr(e, "data", e)))
+        self.gps_status = f"GPS error: {str(getattr(e, 'data', e))[:60]}"
 
     def _on_position(self, e):
         s = self.session
         pos = e.position
         if not s.recording or pos is None:
             return
-        self._last_raw = time.time()
+        now = time.time()
+        self._last_raw = now
 
-        ts = pos.timestamp.timestamp() if pos.timestamp else time.time()
+        # Pakai jam perangkat: pos.timestamp bisa berzona tidak jelas
+        # sehingga titik terbuang oleh filter waktu di _on_pipeline_data.
+        ts = now
         acc = pos.accuracy or 0.0
+        print("[record] posisi:", pos.latitude, pos.longitude, "acc", acc)
         self.heading.update(pos.heading, pos.speed)
         speed = pos.speed or 0.0
         hd = pos.heading
         if hd is not None and 0 <= hd <= 360 and speed >= GPS_HEADING_MIN_SPEED:
             fh = self.heading.value()
             self._gps_heading = (fh if fh is not None else hd) % 360
-            self._gps_heading_ts = time.time()
+            self._gps_heading_ts = now
 
         ok = self.pipeline.feed(pos.latitude, pos.longitude, acc, ts)
         if ok:
