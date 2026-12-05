@@ -19,8 +19,14 @@ company = "IsekaiRid"
 [tool.flet.app]
 path = "."
 
+[tool.flet.splash]
+color = "#FFFFFF"
+dark_color = "#FFFFFF"
+
 [tool.flet.android]
 target_arch = ["arm64-v8a"]
+splash_color = "#FFFFFF"
+splash_dark_color = "#FFFFFF"
 
 [tool.flet.android.permission]
 "android.permission.INTERNET" = true
