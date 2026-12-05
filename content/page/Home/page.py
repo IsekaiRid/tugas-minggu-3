@@ -1,7 +1,10 @@
+import asyncio
+import inspect
 import logging
 from datetime import date, datetime
 
 import flet as ft
+import flet_geolocator as fg
 
 from content._components.ui import (
     ACCENT, BG, CARD, DIVIDER, ERROR, ICON_BG, MUTED, ORANGE, SOFT, TEXT,
@@ -9,6 +12,79 @@ from content._components.ui import (
 )
 from content.service.profile_manager import Profiles
 from content.service.weather_manager import WeatherManager
+
+GPS_TIMEOUT = 20  # detik
+
+# Lokasi GPS disimpan di level modul: hidup selama aplikasi berjalan,
+# jadi GPS cukup dibaca SEKALI per sekali buka aplikasi.
+_session_geo = {"coords": None, "tried": False, "lock": None}
+
+
+async def _read_gps(ctx):
+    """Baca posisi GPS satu kali. Hasil: (lat, lon) atau None."""
+    geo = ctx.geolocator
+    status = await geo.get_permission_status()
+    if status in (
+        fg.GeolocatorPermissionStatus.DENIED,
+        fg.GeolocatorPermissionStatus.UNABLE_TO_DETERMINE,
+    ):
+        status = await geo.request_permission()
+    if status in (
+        fg.GeolocatorPermissionStatus.DENIED,
+        fg.GeolocatorPermissionStatus.DENIED_FOREVER,
+        fg.GeolocatorPermissionStatus.UNABLE_TO_DETERMINE,
+    ):
+        return None
+    if not await geo.is_location_service_enabled():
+        return None
+    pos = await asyncio.wait_for(geo.get_current_position(), GPS_TIMEOUT)
+    if pos is None:
+        return None
+    return (pos.latitude, pos.longitude)
+
+
+async def get_session_location(ctx, retry=False):
+    """Ambil lokasi untuk cuaca.
+
+    - Kalau sudah pernah berhasil, pakai hasil lama (GPS tidak dibaca lagi).
+    - Kalau pernah gagal, tidak dicoba lagi kecuali retry=True (tombol refresh).
+    - Di desktop (tanpa GPS) hasilnya None, jadi WeatherManager memakai lokasi bawaannya.
+    """
+    s = _session_geo
+    if s["coords"] is not None:
+        return s["coords"]
+    if s["tried"] and not retry:
+        return None
+
+    if s["lock"] is None:
+        s["lock"] = asyncio.Lock()
+    async with s["lock"]:
+        if s["coords"] is not None:
+            return s["coords"]
+        if s["tried"] and not retry:
+            return None
+        s["tried"] = True
+        if not ctx.is_mobile:
+            return None
+        try:
+            s["coords"] = await _read_gps(ctx)
+        except asyncio.TimeoutError:
+            logging.warning("GPS timeout saat mengambil lokasi cuaca")
+        except Exception:
+            logging.exception("Gagal membaca GPS untuk cuaca")
+        return s["coords"]
+
+
+async def fetch_weather(force, coords):
+    """Panggil WeatherManager.fetch, sertakan lat/lon kalau fungsinya mendukung."""
+    kwargs = {"force": force}
+    if coords:
+        params = inspect.signature(WeatherManager.fetch).parameters
+        if "lat" in params and "lon" in params:
+            kwargs["lat"], kwargs["lon"] = coords
+        else:
+            logging.warning("WeatherManager.fetch belum menerima parameter lat/lon")
+    return await WeatherManager.fetch(**kwargs)
 
 
 def _num(value, suffix=""):
@@ -102,19 +178,26 @@ class HomePage:
     # ---------------- cuaca ----------------
 
     async def _on_refresh(self, e):
-        await self.refresh_weather(force=True)
+        # tombol refresh: kalau GPS sebelumnya gagal, boleh dicoba lagi
+        await self.refresh_weather(force=True, retry_gps=True)
 
-    async def refresh_weather(self, force=False):
+    async def refresh_weather(self, force=False, retry_gps=False):
         if self._loading:
             return
         self._loading = True
         self._request_id += 1
         rid = self._request_id
-        self.status.value = "Memuat cuaca..."
-        self.status.update()
 
+        result = None
         try:
-            result, error = await WeatherManager.fetch(force=force)
+            if _session_geo["coords"] is None:
+                self.status.value = "Mencari lokasi GPS..."
+                self.status.update()
+            coords = await get_session_location(self.ctx, retry=retry_gps)
+
+            self.status.value = "Memuat cuaca..."
+            self.status.update()
+            result, error = await fetch_weather(force, coords)
         except Exception:
             logging.exception("Gagal meminta data cuaca")
             result = None

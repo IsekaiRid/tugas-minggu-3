@@ -1,17 +1,32 @@
 import datetime
+import math
 
 import flet as ft
+import flet_charts as fch
 import flet_map as fm
 
-from content._components.ui import BG, MUTED, ORANGE, txt
+from content._components.ui import BG, MUTED, ORANGE, SURFACE, button, txt
 from content.service.history_manager import MONTHS, HistoryManager
 
 DEFAULT_CENTER = (-6.9175, 107.6191)
 MIN_ALPHA = 0.12
-TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+TILE_URL = "https://a.piano.tiles.quaidorsay.fr/fr/{z}/{x}/{y}.png"
 APP_PACKAGE = "org.isekairid.jagjag"
 
+MAP_INITIAL_ZOOM = 14
+MAP_MIN_ZOOM = 8
+MAP_MAX_ZOOM = 21        # sebelumnya 17, sekarang bisa zoom lebih dekat
+TILE_MAX_NATIVE_ZOOM = 19
 
+EARTH_R = 6371000.0
+DEFAULT_WEIGHT_KG = 60.0
+KCAL_PER_KG_PER_KM = 0.9  # perkiraan kasar kalau riwayat lama belum menyimpan kalori
+
+GREY = "#9E9E9E"
+CHART_H = 220
+
+
+# ---------- Helper peta ----------
 def age_alpha(days):
     if days <= 0:
         return 1.0
@@ -46,8 +61,78 @@ def make_tile_layer():
     return fm.TileLayer(
         url_template=TILE_URL,
         user_agent_package_name=APP_PACKAGE,
-        max_native_zoom=19,
+        max_native_zoom=TILE_MAX_NATIVE_ZOOM,
     )
+
+
+# ---------- Helper statistik ----------
+def _haversine_m(lat1, lon1, lat2, lon2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dphi = p2 - p1
+    dlmb = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlmb / 2) ** 2
+    return 2 * EARTH_R * math.asin(math.sqrt(a))
+
+
+def _segments_distance_m(segments):
+    total = 0.0
+    for seg in segments:
+        for a, b in zip(seg, seg[1:]):
+            total += _haversine_m(a[0], a[1], b[0], b[1])
+    return total
+
+
+def _entry_distance_km(entry):
+    d = entry.get("distance_m")
+    if isinstance(d, (int, float)):
+        return d / 1000.0
+    return _segments_distance_m(entry.get("segments", [])) / 1000.0
+
+
+def _entry_kcal(entry, km, weight_kg):
+    c = entry.get("calories")
+    if isinstance(c, (int, float)):
+        return float(c)
+    return km * weight_kg * KCAL_PER_KG_PER_KM
+
+
+def daily_stats(entries, days, weight_kg=DEFAULT_WEIGHT_KG, today=None):
+    """Hasil: list berurutan (hari tertua -> hari ini) berisi tanggal, km, kcal, jumlah sesi."""
+    today = today or datetime.date.today()
+    buckets = {}
+    for i in range(days):
+        d = today - datetime.timedelta(days=days - 1 - i)
+        buckets[d] = {"date": d, "km": 0.0, "kcal": 0.0, "sessions": 0}
+
+    for entry in entries:
+        try:
+            day = datetime.date.fromisoformat(entry["date"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if day not in buckets:
+            continue
+        km = _entry_distance_km(entry)
+        b = buckets[day]
+        b["km"] += km
+        b["kcal"] += _entry_kcal(entry, km, weight_kg)
+        b["sessions"] += 1
+    return list(buckets.values())
+
+
+def nice_max(value):
+    """Batas atas sumbu Y yang rapi."""
+    if value <= 0:
+        return 4.0
+    exp = math.floor(math.log10(value))
+    base = 10 ** exp
+    for m in (1, 2, 2.5, 5, 10):
+        if value <= m * base:
+            return m * base
+    return 10 * base
+
+
+def fmt_axis(v):
+    return f"{v:.0f}" if v >= 10 or float(v).is_integer() else f"{v:.1f}"
 
 
 class MapPage:
@@ -58,8 +143,11 @@ class MapPage:
         self.polylines = fm.PolylineLayer(polylines=[])
         self.labels = fm.MarkerLayer(markers=[])
         self.map = fm.Map(
-            expand=True, initial_center=fm.MapLatitudeLongitude(*DEFAULT_CENTER),
-            initial_zoom=14, min_zoom=10, max_zoom=17,
+            expand=True,
+            initial_center=fm.MapLatitudeLongitude(*DEFAULT_CENTER),
+            initial_zoom=MAP_INITIAL_ZOOM,
+            min_zoom=MAP_MIN_ZOOM,
+            max_zoom=MAP_MAX_ZOOM,
             layers=[make_tile_layer(), self.polylines, self.labels],
         )
         self.empty = ft.Container(
@@ -67,9 +155,24 @@ class MapPage:
             content=ft.Row([txt("Belum ada riwayat perjalanan", color=MUTED)],
                            alignment=ft.MainAxisAlignment.CENTER),
         )
+
+        # tombol grafik di kanan atas
+        self.chart_btn = ft.Container(
+            top=12, right=12,
+            width=44, height=44, border_radius=22,
+            bgcolor=SURFACE,
+            alignment=ft.Alignment.CENTER,
+            content=ft.IconButton(
+                icon=ft.Icons.SHOW_CHART,
+                icon_color=ORANGE,
+                tooltip="Grafik aktivitas",
+                on_click=self._open_chart_dialog,
+            ),
+        )
+
         self.view = ft.Container(
             bgcolor=BG, expand=True,
-            content=ft.Stack([self.map, self.empty], expand=True),
+            content=ft.Stack([self.map, self.empty, self.chart_btn], expand=True),
         )
 
     async def on_enter(self):
@@ -114,3 +217,170 @@ class MapPage:
             ))
         self.polylines.polylines = lines
         self.labels.markers = labels
+
+    # ---------- Grafik aktivitas ----------
+    def _weight(self):
+        w = getattr(self.ctx, "weight_kg", None)
+        try:
+            w = float(w)
+            return w if 20 <= w <= 300 else DEFAULT_WEIGHT_KG
+        except (TypeError, ValueError):
+            return DEFAULT_WEIGHT_KG
+
+    def _build_chart(self, stats, metric):
+        n = len(stats)
+        key = "km" if metric == "km" else "kcal"
+        values = [s[key] for s in stats]
+        max_y = nice_max(max(values) if values else 0)
+
+        points = [fch.LineChartDataPoint(i, v) for i, v in enumerate(values)]
+
+        # label sumbu X: hitung dari hari ini mundur supaya tidak bertabrakan
+        step = 1 if n <= 7 else 5
+        bottom_labels = []
+        for i, s in enumerate(stats):
+            if (n - 1 - i) % step == 0:
+                d = s["date"]
+                text = f"{d.day} {MONTHS[d.month - 1][:3]}"
+                bottom_labels.append(
+                    fch.ChartAxisLabel(
+                        value=i,
+                        label=ft.Container(
+                            content=ft.Text(text, size=9, color=MUTED),
+                            padding=ft.Padding.only(top=6),
+                        ),
+                    )
+                )
+
+        left_labels = [
+            fch.ChartAxisLabel(
+                value=max_y * k / 4,
+                label=ft.Text(fmt_axis(max_y * k / 4), size=10, color=MUTED),
+            )
+            for k in range(0, 5)
+        ]
+
+        return fch.LineChart(
+            data_series=[
+                fch.LineChartData(
+                    points=points,
+                    stroke_width=3,
+                    color=ORANGE,
+                    curved=True,
+                    point=True,
+                    below_line_bgcolor=ft.Colors.with_opacity(0.15, ORANGE),
+                )
+            ],
+            min_x=0,
+            max_x=max(n - 1, 1),
+            min_y=0,
+            max_y=max_y,
+            horizontal_grid_lines=fch.ChartGridLines(
+                interval=max_y / 4,
+                color=ft.Colors.with_opacity(0.15, "#FFFFFF"),
+                width=1,
+            ),
+            left_axis=fch.ChartAxis(labels=left_labels, label_size=38),
+            bottom_axis=fch.ChartAxis(labels=bottom_labels, label_size=28),
+            height=CHART_H,
+            expand=False,
+        )
+
+    async def _open_chart_dialog(self, e):
+        page = self.ctx.page
+        history = HistoryManager.load()
+        weight = self._weight()
+        state = {"metric": "km", "days": 7}
+
+        chart_box = ft.Container(height=CHART_H + 10)
+        summary = txt("", size=12, color=MUTED)
+        unit_label = txt("", size=12, color=MUTED)
+
+        def make_toggle(label, handler):
+            b = button(label, handler, bgcolor=GREY)
+            b.width = 96
+            return b
+
+        async def pick_metric_km(ev):
+            state["metric"] = "km"
+            refresh()
+
+        async def pick_metric_kcal(ev):
+            state["metric"] = "kcal"
+            refresh()
+
+        async def pick_7(ev):
+            state["days"] = 7
+            refresh()
+
+        async def pick_30(ev):
+            state["days"] = 30
+            refresh()
+
+        async def close(ev):
+            page.pop_dialog()
+
+        btn_km = make_toggle("Jarak", pick_metric_km)
+        btn_kcal = make_toggle("Kalori", pick_metric_kcal)
+        btn_7 = make_toggle("7 hari", pick_7)
+        btn_30 = make_toggle("30 hari", pick_30)
+
+        def refresh():
+            stats = daily_stats(history, state["days"], weight)
+            chart_box.content = self._build_chart(stats, state["metric"])
+
+            total_km = sum(s["km"] for s in stats)
+            total_kcal = sum(s["kcal"] for s in stats)
+            active = sum(1 for s in stats if s["sessions"] > 0)
+            summary.value = (
+                f"Total {state['days']} hari: {total_km:.2f} km  •  "
+                f"{total_kcal:.0f} kcal  •  {active} hari aktif"
+            )
+            unit_label.value = (
+                "Jarak per hari (km)" if state["metric"] == "km"
+                else "Kalori terbakar per hari (kcal)"
+            )
+
+            btn_km.bgcolor = ORANGE if state["metric"] == "km" else GREY
+            btn_kcal.bgcolor = ORANGE if state["metric"] == "kcal" else GREY
+            btn_7.bgcolor = ORANGE if state["days"] == 7 else GREY
+            btn_30.bgcolor = ORANGE if state["days"] == 30 else GREY
+
+            for c in (chart_box, summary, unit_label, btn_km, btn_kcal, btn_7, btn_30):
+                try:
+                    c.update()
+                except Exception:
+                    pass  # belum terpasang di halaman saat render pertama
+
+        # isi awal (tanpa update karena dialog belum tampil)
+        stats0 = daily_stats(history, state["days"], weight)
+        chart_box.content = self._build_chart(stats0, state["metric"])
+        summary.value = (
+            f"Total 7 hari: {sum(s['km'] for s in stats0):.2f} km  •  "
+            f"{sum(s['kcal'] for s in stats0):.0f} kcal  •  "
+            f"{sum(1 for s in stats0 if s['sessions'] > 0)} hari aktif"
+        )
+        unit_label.value = "Jarak per hari (km)"
+        btn_km.bgcolor = ORANGE
+        btn_7.bgcolor = ORANGE
+
+        page.show_dialog(
+            ft.AlertDialog(
+                modal=True,
+                bgcolor=SURFACE,
+                title=ft.Text("Aktivitas"),
+                content=ft.Column(
+                    [
+                        ft.Row([btn_km, btn_kcal], spacing=8),
+                        ft.Row([btn_7, btn_30], spacing=8),
+                        unit_label,
+                        chart_box,
+                        summary,
+                    ],
+                    tight=True,
+                    spacing=10,
+                    width=320,
+                ),
+                actions=[button("Tutup", close, bgcolor=GREY)],
+            )
+        )

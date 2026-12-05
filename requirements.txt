@@ -4,3 +4,4 @@ flet-geolocator==1.1.4
 flet-notifications==1.1.4
 certifi
 pytest
+flet-charts

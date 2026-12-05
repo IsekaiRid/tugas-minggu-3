@@ -29,6 +29,46 @@ MARKER_CURVE = 0.5
 GLIDE_STEPS = 10
 GLIDE_SECONDS = 0.35
 
+# ---------- Jarak & kalori ----------
+DEFAULT_WEIGHT_KG = 60.0   # dipakai kalau berat badan user belum diisi
+MAX_STEP_DT = 60.0         # batas selisih waktu antar titik (detik)
+MAX_SPEED_KMH = 25.0       # di atas ini dianggap loncatan GPS
+EARTH_R = 6371000.0
+
+# (batas kecepatan km/jam, nilai MET) -> acuan Compendium of Physical Activities
+MET_TABLE = [
+    (1.0, 1.3),
+    (3.2, 2.0),
+    (4.8, 3.0),
+    (5.6, 3.5),
+    (6.4, 4.3),
+    (8.0, 7.0),
+    (9.7, 9.0),
+    (11.3, 10.5),
+    (12.9, 12.0),
+    (14.5, 13.5),
+]
+MET_MAX = 15.0
+
+
+def haversine_m(lat1, lon1, lat2, lon2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dphi = p2 - p1
+    dlmb = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlmb / 2) ** 2
+    return 2 * EARTH_R * math.asin(math.sqrt(a))
+
+
+def met_for_speed(kmh):
+    for limit, met in MET_TABLE:
+        if kmh < limit:
+            return met
+    return MET_MAX
+
+
+def fmt_distance(meters):
+    return f"{meters / 1000:.2f} km"
+
 
 def fmt_clock(seconds, paused=False):
     h, rem = divmod(int(max(0, seconds)), 3600)
@@ -58,15 +98,35 @@ class RecordSession:
         self.segments = [[]]
         self.cur_sid = None
         self.marker_pos = None
+        self.distance_m = 0.0
+        self.calories = 0.0
+        self._last_pt = None
+        self._last_ts = None
 
-    def add_point(self, lat, lon, sid):
+    def add_point(self, lat, lon, sid, ts, weight_kg):
         new_segment = sid != self.cur_sid
         if new_segment:
             self.cur_sid = sid
+            # segmen baru: jangan hitung jarak dari titik segmen sebelumnya
+            self._last_pt = None
+            self._last_ts = None
             if self.segments[-1]:
                 self.segments.append([])
         self.segments[-1].append((lat, lon))
         self.marker_pos = (lat, lon)
+
+        if self._last_pt is not None and self._last_ts is not None and not self.paused:
+            dt = ts - self._last_ts
+            if dt > 0:
+                d = haversine_m(self._last_pt[0], self._last_pt[1], lat, lon)
+                kmh = (d / dt) * 3.6
+                if kmh <= MAX_SPEED_KMH:
+                    self.distance_m += d
+                    dt_eff = min(dt, MAX_STEP_DT)
+                    self.calories += met_for_speed(kmh) * weight_kg * dt_eff / 3600.0
+
+        self._last_pt = (lat, lon)
+        self._last_ts = ts
         return new_segment
 
     def handle_event(self, ev, ts):
@@ -139,6 +199,7 @@ class RecordPage:
         )
 
         self.timer = txt("00:00:00", size=22, weight=ft.FontWeight.W_500, max_lines=1)
+        self.stats = txt("0.00 km  •  0 kcal", size=14, color=ORANGE, max_lines=1)
         self.status = txt("Menunggu GPS...", size=12, color=MUTED)
         status_card = ft.Container(
             left=12,
@@ -147,7 +208,9 @@ class RecordPage:
             bgcolor=SURFACE,
             border_radius=16,
             padding=ft.Padding.symmetric(horizontal=12, vertical=8),
-            content=ft.Column([self.timer, self.status], spacing=2, tight=True),
+            content=ft.Column(
+                [self.timer, self.stats, self.status], spacing=2, tight=True
+            ),
         )
 
         self.compass_icon = ft.Icon(
@@ -191,6 +254,16 @@ class RecordPage:
             content=ft.Stack([self.map, status_card, right_col, self.stop_row], expand=True),
         )
 
+    # ---------- Berat badan ----------
+    def _weight(self):
+        w = getattr(self.ctx, "weight_kg", None)
+        try:
+            w = float(w)
+            return w if 20 <= w <= 300 else DEFAULT_WEIGHT_KG
+        except (TypeError, ValueError):
+            return DEFAULT_WEIGHT_KG
+
+    # ---------- Lifecycle ----------
     async def on_enter(self):
         self.visible = True
         if self.session.recording:
@@ -215,6 +288,7 @@ class RecordPage:
     def ui_active(self):
         return self.foreground and self.visible
 
+    # ---------- Dialog mulai ----------
     def _open_start_dialog(self):
         if self._dialog_open:
             return
@@ -300,6 +374,7 @@ class RecordPage:
                 pass
         return True, ""
 
+    # ---------- Mulai rekam ----------
     async def _begin(self):
         s = self.session
         s.reset()
@@ -315,6 +390,7 @@ class RecordPage:
         self.poly_layer.polylines = []
         self.human.visible = False
         self.timer.value = "00:00:00"
+        self.stats.value = "0.00 km  •  0 kcal"
         self.status.value = "Menunggu GPS..."
         self.stop_row.visible = True
 
@@ -345,6 +421,7 @@ class RecordPage:
         if self._ticker_task is None or self._ticker_task.done():
             self._ticker_task = self._spawn(self._ticker)
 
+    # ---------- GPS ----------
     def _geo_config(self):
         if self.ctx.page.platform == ft.PagePlatform.ANDROID:
             return fg.GeolocatorAndroidConfiguration(
@@ -417,11 +494,14 @@ class RecordPage:
             return
         if ts < s.started_at - 1:
             return
-        new_segment = s.add_point(lat, lon, data.get("seg", 0))
+        new_segment = s.add_point(
+            lat, lon, data.get("seg", 0), ts or time.time(), self._weight()
+        )
         if self.ui_active:
             self._draw_point(lat, lon, new_segment)
             self._after_point(lat, lon)
 
+    # ---------- Gambar jalur ----------
     def _poly(self, pts):
         return fm.PolylineMarker(
             coordinates=[fm.MapLatitudeLongitude(la, lo) for la, lo in pts],
@@ -469,6 +549,7 @@ class RecordPage:
             self._move_marker(*self.session.marker_pos, animate=False)
         self.view.update()
 
+    # ---------- Marker & animasi ----------
     def _cancel_glide(self):
         if self._glide_task is not None and not self._glide_task.done():
             try:
@@ -586,6 +667,7 @@ class RecordPage:
             except Exception:
                 pass
 
+    # ---------- Ticker & watchdog ----------
     async def _ticker(self):
         while self.session.recording:
             try:
@@ -600,6 +682,7 @@ class RecordPage:
             return
 
         self.timer.value = fmt_clock(s.active_seconds(time.time()), s.paused)
+        self.stats.value = f"{fmt_distance(s.distance_m)}  •  {s.calories:.0f} kcal"
 
         if s.marker_pos:
             pos = f"{s.marker_pos[0]:.5f}, {s.marker_pos[1]:.5f}"
@@ -615,6 +698,7 @@ class RecordPage:
 
         self._apply_heading_visuals(update=False)
         self.timer.update()
+        self.stats.update()
         self.status.update()
         self.compass_icon.update()
 
@@ -638,6 +722,7 @@ class RecordPage:
                 self._last_raw = time.time()
                 self._started_mono = time.monotonic()
 
+    # ---------- Stop ----------
     async def _on_stop_pressed(self, e):
         if not self.session.recording:
             return
@@ -661,6 +746,23 @@ class RecordPage:
         except Exception:
             pass
 
+    def _save_history(self, s, now):
+        base = dict(
+            started_at=s.started_at,
+            ended_at=now,
+            paused_s=s.paused_seconds(now),
+            segments=s.segments,
+        )
+        try:
+            return HistoryManager.add(
+                **base, distance_m=s.distance_m, calories=s.calories
+            )
+        except TypeError:
+            # HistoryManager.add belum menerima distance_m / calories:
+            # simpan seperti biasa supaya rekaman tidak hilang.
+            print("[record] HistoryManager.add belum mendukung distance_m/calories")
+            return HistoryManager.add(**base)
+
     async def stop_tracking(self):
         s = self.session
         self._set_armed(False)
@@ -673,12 +775,7 @@ class RecordPage:
         s.recording = False
         saved = None
         try:
-            saved = HistoryManager.add(
-                started_at=s.started_at,
-                ended_at=now,
-                paused_s=s.paused_seconds(now),
-                segments=s.segments,
-            )
+            saved = self._save_history(s, now)
         except Exception as e:
             print("[record] simpan riwayat error:", repr(e))
 
@@ -703,7 +800,7 @@ class RecordPage:
         self.human.visible = False
 
         self.ctx.snack(
-            "Perekaman disimpan ke riwayat"
+            f"Tersimpan: {fmt_distance(s.distance_m)}, {s.calories:.0f} kcal"
             if saved
             else "Perekaman dihentikan (jalur terlalu pendek, tidak disimpan)"
         )
