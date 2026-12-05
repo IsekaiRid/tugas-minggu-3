@@ -4,7 +4,6 @@ import importlib
 import flet as ft
 import flet_geolocator as fg
 
-# Notifikasi dibuat opsional supaya aplikasi tetap jalan kalau paketnya belum ada.
 try:
     import flet_notifications as fn
 except ImportError:
@@ -16,7 +15,6 @@ from content.config.paths import Paths
 from content.service import crash_log
 from content.service.alarm_manager import AlarmManager
 
-# Halaman dibuat saat pertama kali dibuka (startup ringan).
 PAGES = {
     "Home": ("content.page.Home.page", "HomePage"),
     "Map": ("content.page.Map.page", "MapPage"),
@@ -27,16 +25,13 @@ PAGES = {
 
 
 class App:
-    """Konteks bersama: dipakai semua halaman lewat `ctx`."""
-
     def __init__(self, page: ft.Page):
         self.page = page
         self.is_mobile = page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS)
         self.pages = {}
         self.current = None
         self._nav_lock = asyncio.Lock()
-
-        # layanan (service) Flet
+        
         self.clipboard = ft.Clipboard()
         self.share = ft.Share()
         self.geolocator = fg.Geolocator()  # hanya untuk cek/minta izin
@@ -79,7 +74,14 @@ class App:
         page.on_app_lifecycle_state_change = self._on_lifecycle
         page.add(ft.SafeArea(
             expand=True,
-            content=ft.Column([self.stack, self.navbar.view], spacing=0, expand=True),
+            content=ft.Container(
+            padding=ft.Padding(left=6, right=6),
+            content=ft.Column(
+                [self.stack, self.navbar.view],
+                spacing=0,
+                expand=True,
+            ),
+        ),
         ))
 
         await self.navigate("Home")

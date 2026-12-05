@@ -7,6 +7,7 @@ import flet_map as fm
 
 from content._components.ui import BG, MUTED, ORANGE, SURFACE, button, txt
 from content.service.history_manager import MONTHS, HistoryManager
+from content.util.math_location import DEFAULT_WEIGHT_KG, path_length_haversine, valid_weight
 
 DEFAULT_CENTER = (-6.9175, 107.6191)
 MIN_ALPHA = 0.12
@@ -15,12 +16,10 @@ APP_PACKAGE = "org.isekairid.jagjag"
 
 MAP_INITIAL_ZOOM = 14
 MAP_MIN_ZOOM = 8
-MAP_MAX_ZOOM = 21        # sebelumnya 17, sekarang bisa zoom lebih dekat
+MAP_MAX_ZOOM = 21
 TILE_MAX_NATIVE_ZOOM = 19
 
-EARTH_R = 6371000.0
-DEFAULT_WEIGHT_KG = 60.0
-KCAL_PER_KG_PER_KM = 0.9  # perkiraan kasar kalau riwayat lama belum menyimpan kalori
+KCAL_PER_KG_PER_KM = 0.9
 
 GREY = "#9E9E9E"
 CHART_H = 220
@@ -66,27 +65,11 @@ def make_tile_layer():
 
 
 # ---------- Helper statistik ----------
-def _haversine_m(lat1, lon1, lat2, lon2):
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dphi = p2 - p1
-    dlmb = math.radians(lon2 - lon1)
-    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlmb / 2) ** 2
-    return 2 * EARTH_R * math.asin(math.sqrt(a))
-
-
-def _segments_distance_m(segments):
-    total = 0.0
-    for seg in segments:
-        for a, b in zip(seg, seg[1:]):
-            total += _haversine_m(a[0], a[1], b[0], b[1])
-    return total
-
-
 def _entry_distance_km(entry):
     d = entry.get("distance_m")
     if isinstance(d, (int, float)):
         return d / 1000.0
-    return _segments_distance_m(entry.get("segments", [])) / 1000.0
+    return path_length_haversine(entry.get("segments", [])) / 1000.0
 
 
 def _entry_kcal(entry, km, weight_kg):
@@ -220,12 +203,7 @@ class MapPage:
 
     # ---------- Grafik aktivitas ----------
     def _weight(self):
-        w = getattr(self.ctx, "weight_kg", None)
-        try:
-            w = float(w)
-            return w if 20 <= w <= 300 else DEFAULT_WEIGHT_KG
-        except (TypeError, ValueError):
-            return DEFAULT_WEIGHT_KG
+        return valid_weight(getattr(self.ctx, "weight_kg", None))
 
     def _build_chart(self, stats, metric):
         n = len(stats)

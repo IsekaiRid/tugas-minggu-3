@@ -41,13 +41,13 @@ class HistoryManager:
         return clean
 
     @staticmethod
-    def add(started_at, ended_at, paused_s, segments):
+    def add(started_at, ended_at, paused_s, segments, distance_m=None, calories=None):
         clean = HistoryManager._clean_segments(segments)
 
         if sum(len(seg) for seg in clean) < 2:
             return None
 
-        distance = path_length(clean)
+        distance = path_length(clean) if distance_m is None else float(distance_m)
 
         start = clean[0][0]
         end = clean[-1][-1]
@@ -81,6 +81,7 @@ class HistoryManager:
             "elapsed_s": elapsed,
             "duration_s": active,
             "distance_m": round(distance, 1),
+            "calories": round(float(calories), 1) if calories is not None else None,
             "start": {"lat": start[0], "lon": start[1]},
             "destination": {"lat": end[0], "lon": end[1]},
             "segments": clean,

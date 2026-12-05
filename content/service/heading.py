@@ -1,10 +1,3 @@
-"""Arah hadap (heading) yang dihaluskan.
-
-Versi Kivy membaca sensor rotation-vector lewat pyjnius. Flet tidak punya
-akses sensor kompas, jadi arah diambil dari `heading` GPS (valid hanya saat
-bergerak) dan dihaluskan dengan low-pass pada sin/cos agar tidak melompat
-di 359 -> 0.
-"""
 import math
 
 DIRS = (
@@ -13,7 +6,7 @@ DIRS = (
 )
 
 SMOOTH = 0.35
-MIN_SPEED = 1.0  # m/s; di bawah ini heading GPS tidak bisa dipercaya
+MIN_SPEED = 1.0  
 
 
 class HeadingFilter:

@@ -24,7 +24,22 @@ class Profiles:
 
     @classmethod
     def Exists(cls):
-        return os.path.exists(Paths.database(cls.FILE))
+        if not os.path.exists(Paths.database(cls.FILE)):
+            return False
+        data = cls.Read()
+        if not isinstance(data, dict):
+            return False
+        try:
+            berat = float(data.get("berat_badan") or 0)
+            tinggi = float(data.get("tinggi_badan") or 0)
+        except (TypeError, ValueError):
+            return False
+        return bool(
+            str(data.get("nama", "")).strip()
+            and cls.ParseTanggal(data.get("tanggal_lahir")) is not None
+            and berat > 0
+            and tinggi > 0
+        )
 
     @classmethod
     def Read(cls):
@@ -104,8 +119,6 @@ class Profiles:
 
     @classmethod
     def CreateData(cls, nama="", tanggal_lahir="", berat_badan=0, tinggi_badan=0):
-        if Paths.read_json(cls.FILE):
-            return cls.Read()
         kosong = not (nama or tanggal_lahir or berat_badan or tinggi_badan)
 
         return cls.Update(

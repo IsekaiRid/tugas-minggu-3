@@ -11,8 +11,13 @@ from content.page.Map.page import DEFAULT_CENTER, make_tile_layer
 from content.service.heading import HeadingFilter
 from content.service.history_manager import HistoryManager
 from content.service.tracker import Pipeline, simulate_walk
+from content.util.math_location import (
+    fmt_clock,
+    fmt_distance,
+    movement_meters_calories,
+    valid_weight,
+)
 
-CHUNK = 150
 STOP_CONFIRM_SECONDS = 3
 WATCHDOG_STALE = 30.0
 WATCHDOG_FIRST_FIX = 90.0
@@ -21,68 +26,95 @@ GPS_INTERVAL_MS = 1500
 MAP_INITIAL_ZOOM = 16
 MAP_MIN_ZOOM = 10
 MAP_MAX_ZOOM = 21
-MARKER_MAX = 24
-MARKER_MIN = 8
-MARKER_REF_ZOOM = 18
-MARKER_CURVE = 0.5
+MARKER_SIZE = 20
 
-GLIDE_STEPS = 10
+GLIDE_STEPS = 4
 GLIDE_SECONDS = 0.35
 
-# ---------- Jarak & kalori ----------
-DEFAULT_WEIGHT_KG = 60.0   # dipakai kalau berat badan user belum diisi
-MAX_STEP_DT = 60.0         # batas selisih waktu antar titik (detik)
-MAX_SPEED_KMH = 25.0       # di atas ini dianggap loncatan GPS
-EARTH_R = 6371000.0
-
-# (batas kecepatan km/jam, nilai MET) -> acuan Compendium of Physical Activities
-MET_TABLE = [
-    (1.0, 1.3),
-    (3.2, 2.0),
-    (4.8, 3.0),
-    (5.6, 3.5),
-    (6.4, 4.3),
-    (8.0, 7.0),
-    (9.7, 9.0),
-    (11.3, 10.5),
-    (12.9, 12.0),
-    (14.5, 13.5),
-]
-MET_MAX = 15.0
-
-
-def haversine_m(lat1, lon1, lat2, lon2):
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dphi = p2 - p1
-    dlmb = math.radians(lon2 - lon1)
-    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlmb / 2) ** 2
-    return 2 * EARTH_R * math.asin(math.sqrt(a))
-
-
-def met_for_speed(kmh):
-    for limit, met in MET_TABLE:
-        if kmh < limit:
-            return met
-    return MET_MAX
-
-
-def fmt_distance(meters):
-    return f"{meters / 1000:.2f} km"
-
-
-def fmt_clock(seconds, paused=False):
-    h, rem = divmod(int(max(0, seconds)), 3600)
-    m, s = divmod(rem, 60)
-    return f"{h:02d}:{m:02d}:{s:02d}" + ("  (jeda otomatis)" if paused else "")
-
-
-def marker_size_for_zoom(zoom):
-    size = MARKER_MAX * (2 ** ((zoom - MARKER_REF_ZOOM) * MARKER_CURVE))
-    return int(max(MARKER_MIN, min(MARKER_MAX, size)))
+# ---------- Kompas ----------
+COMPASS_INTERVAL_MS = 150       # interval sensor
+COMPASS_UI_MIN_INTERVAL = 0.15  # detik, batas update ikon kompas
+COMPASS_UI_MIN_DELTA = 2.0      # derajat, perubahan minimal agar ikon diupdate
+GPS_HEADING_MIN_SPEED = 1.0     # m/s, di bawah ini arah GPS tidak dipercaya
+GPS_HEADING_FRESH_S = 4.0       # arah GPS dianggap segar selama ini
+ACC_ALPHA = 0.2
+MAG_ALPHA = 0.25
+HEADING_ALPHA = 0.3
+TILT_FLAT_THRESHOLD = 0.7       # |az|/g di atas ini = HP dianggap datar
 
 
 def ease_out_quad(t):
     return 1.0 - (1.0 - t) * (1.0 - t)
+
+
+def tilt_compensated_heading(acc, mag):
+    """Arah 0-360 (0 = utara magnetik) dari accelerometer + magnetometer.
+
+    Rumusnya sama dengan SensorManager.getRotationMatrix milik Android.
+    HP datar -> arah ujung atas HP. HP ditegakkan -> arah kamera belakang.
+    """
+    ax, ay, az = acc
+    ex, ey, ez = mag
+    hx = ey * az - ez * ay
+    hy = ez * ax - ex * az
+    hz = ex * ay - ey * ax
+    h_sq = hx * hx + hy * hy + hz * hz
+    if h_sq < 0.1:
+        return None
+    inv_h = 1.0 / math.sqrt(h_sq)
+    hx, hy, hz = hx * inv_h, hy * inv_h, hz * inv_h
+    a_len = math.sqrt(ax * ax + ay * ay + az * az)
+    if a_len < 1e-6:
+        return None
+    ax, ay, az = ax / a_len, ay / a_len, az / a_len
+    mx = ay * hz - az * hy
+    my = az * hx - ax * hz
+    mz = ax * hy - ay * hx
+    if abs(az) >= TILT_FLAT_THRESHOLD:
+        east, north = hy, my
+    else:
+        east, north = -hz, -mz
+    return math.degrees(math.atan2(east, north)) % 360.0
+
+
+class MagCompass:
+    """Arah kompas dari sensor, dihaluskan (aman di sekitar 0/360)."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.acc = None
+        self.mag = None
+        self._sin = None
+        self._cos = None
+        self.value = None
+
+    @staticmethod
+    def _lp(old, new, k):
+        if old is None:
+            return tuple(new)
+        return tuple(o + k * (n - o) for o, n in zip(old, new))
+
+    def feed_acc(self, x, y, z):
+        self.acc = self._lp(self.acc, (x, y, z), ACC_ALPHA)
+
+    def feed_mag(self, x, y, z):
+        self.mag = self._lp(self.mag, (x, y, z), MAG_ALPHA)
+        if self.acc is None:
+            return self.value
+        raw = tilt_compensated_heading(self.acc, self.mag)
+        if raw is None:
+            return self.value
+        r = math.radians(raw)
+        s, c = math.sin(r), math.cos(r)
+        if self._sin is None:
+            self._sin, self._cos = s, c
+        else:
+            self._sin += HEADING_ALPHA * (s - self._sin)
+            self._cos += HEADING_ALPHA * (c - self._cos)
+        self.value = math.degrees(math.atan2(self._sin, self._cos)) % 360.0
+        return self.value
 
 
 class RecordSession:
@@ -117,13 +149,11 @@ class RecordSession:
 
         if self._last_pt is not None and self._last_ts is not None and not self.paused:
             dt = ts - self._last_ts
-            if dt > 0:
-                d = haversine_m(self._last_pt[0], self._last_pt[1], lat, lon)
-                kmh = (d / dt) * 3.6
-                if kmh <= MAX_SPEED_KMH:
-                    self.distance_m += d
-                    dt_eff = min(dt, MAX_STEP_DT)
-                    self.calories += met_for_speed(kmh) * weight_kg * dt_eff / 3600.0
+            d, kcal = movement_meters_calories(
+                self._last_pt[0], self._last_pt[1], lat, lon, dt, weight_kg
+            )
+            self.distance_m += d
+            self.calories += kcal
 
         self._last_pt = (lat, lon)
         self._last_ts = ts
@@ -168,21 +198,28 @@ class RecordPage:
         self._started_mono = 0.0
         self.gps_status = ""
 
-        self._chunks = []
-        self._polys = []
+        self.compass = MagCompass()
+        self._mag_sensor = None
+        self._acc_sensor = None
+        self._compass_err = False
+        self._gps_heading = None
+        self._gps_heading_ts = 0.0
+        self._last_vis = None
+        self._last_vis_ts = 0.0
+
+        self._segment_polys = []
         self.poly_layer = fm.PolylineLayer(polylines=[])
 
-        self._marker_size = marker_size_for_zoom(MAP_INITIAL_ZOOM)
         self.human_img = ft.Image(
             src="icon/track.png",
-            width=self._marker_size,
-            height=self._marker_size,
+            width=MARKER_SIZE,
+            height=MARKER_SIZE,
         )
         self.human_icon = ft.Container(content=self.human_img)
         self.human = fm.Marker(
             coordinates=fm.MapLatitudeLongitude(*DEFAULT_CENTER),
-            width=self._marker_size,
-            height=self._marker_size,
+            width=MARKER_SIZE,
+            height=MARKER_SIZE,
             content=self.human_icon,
             visible=False,
         )
@@ -194,7 +231,7 @@ class RecordPage:
             initial_zoom=MAP_INITIAL_ZOOM,
             min_zoom=MAP_MIN_ZOOM,
             max_zoom=MAP_MAX_ZOOM,
-            on_position_change=self._on_map_move,
+            on_position_change=None,
             layers=[make_tile_layer(), self.poly_layer, self.marker_layer],
         )
 
@@ -256,12 +293,7 @@ class RecordPage:
 
     # ---------- Berat badan ----------
     def _weight(self):
-        w = getattr(self.ctx, "weight_kg", None)
-        try:
-            w = float(w)
-            return w if 20 <= w <= 300 else DEFAULT_WEIGHT_KG
-        except (TypeError, ValueError):
-            return DEFAULT_WEIGHT_KG
+        return valid_weight(getattr(self.ctx, "weight_kg", None))
 
     # ---------- Lifecycle ----------
     async def on_enter(self):
@@ -277,9 +309,11 @@ class RecordPage:
 
     def suspend_ui(self):
         self.foreground = False
+        self._set_compass_enabled(False)
 
     def resume_ui(self):
         self.foreground = True
+        self._set_compass_enabled(True)
         if self.session.recording and self.visible:
             self._redraw_all()
             self._tick()
@@ -386,7 +420,10 @@ class RecordPage:
         self.centered = False
         self._shown_pos = None
         self.heading.reset()
-        self._chunks, self._polys = [], []
+        self.compass.reset()
+        self._gps_heading = None
+        self._last_vis = None
+        self._segment_polys = []
         self.poly_layer.polylines = []
         self.human.visible = False
         self.timer.value = "00:00:00"
@@ -399,6 +436,7 @@ class RecordPage:
         try:
             if self.ctx.is_mobile:
                 self._start_stream()
+                self._start_compass()
             else:
                 self._spawn(simulate_walk, self.pipeline, lambda: self.session.recording)
         except Exception as e:
@@ -472,6 +510,12 @@ class RecordPage:
         ts = pos.timestamp.timestamp() if pos.timestamp else time.time()
         acc = pos.accuracy or 0.0
         self.heading.update(pos.heading, pos.speed)
+        speed = pos.speed or 0.0
+        hd = pos.heading
+        if hd is not None and 0 <= hd <= 360 and speed >= GPS_HEADING_MIN_SPEED:
+            fh = self.heading.value()
+            self._gps_heading = (fh if fh is not None else hd) % 360
+            self._gps_heading_ts = time.time()
 
         ok = self.pipeline.feed(pos.latitude, pos.longitude, acc, ts)
         if ok:
@@ -479,8 +523,7 @@ class RecordPage:
         else:
             self.gps_status = f"Sinyal lemah (±{acc:.0f} m), coba di tempat terbuka"
 
-        if self.ui_active:
-            self._apply_heading_visuals(update=True)
+        self._refresh_compass_ui()
 
     def _on_pipeline_data(self, data):
         s = self.session
@@ -513,38 +556,20 @@ class RecordPage:
 
     def _draw_point(self, lat, lon, new_segment):
         p = (lat, lon)
-        if new_segment or not self._chunks:
-            self._chunks.append([p])
-            self._polys.append(None)
+        if new_segment or not self._segment_polys:
+            poly = self._poly([p])
+            self._segment_polys.append(poly)
+            self.poly_layer.polylines.append(poly)
         else:
-            cur = self._chunks[-1]
-            cur.append(p)
-            idx = len(self._chunks) - 1
-            if self._polys[idx] is None:
-                self._polys[idx] = self._poly(cur)
-                self.poly_layer.polylines = [x for x in self._polys if x]
-            else:
-                self._polys[idx].coordinates = [
-                    fm.MapLatitudeLongitude(la, lo) for la, lo in cur
-                ]
-            if len(cur) >= CHUNK:
-                self._chunks.append([p])
-                self._polys.append(None)
+            poly = self._segment_polys[-1]
+            poly.coordinates.append(fm.MapLatitudeLongitude(*p))
         self.poly_layer.update()
 
     def _redraw_all(self):
-        self._chunks, self._polys = [], []
-        for seg in self.session.segments:
-            cur = []
-            for p in seg:
-                cur.append(p)
-                if len(cur) >= CHUNK:
-                    self._chunks.append(cur)
-                    cur = [p]
-            if cur:
-                self._chunks.append(cur)
-        self._polys = [self._poly(c) if len(c) >= 2 else None for c in self._chunks]
-        self.poly_layer.polylines = [x for x in self._polys if x]
+        self._segment_polys = [
+            self._poly(seg) for seg in self.session.segments if len(seg) >= 2
+        ]
+        self.poly_layer.polylines = self._segment_polys
         if self.session.marker_pos:
             self._move_marker(*self.session.marker_pos, animate=False)
         self.view.update()
@@ -605,7 +630,7 @@ class RecordPage:
             self._center_task = self._spawn(self._center, lat, lon)
 
     async def _center(self, lat, lon):
-        h = self.heading.value()
+        h = self._heading_value()
         rotation = -h if (self.follow_heading and h is not None) else None
         try:
             await self.map.move_to(
@@ -620,32 +645,98 @@ class RecordPage:
         finally:
             self._center_task = None
 
-    def _on_map_move(self, e):
-        zoom = getattr(e, "zoom", None)
-        if zoom is None:
-            cam = getattr(e, "camera", None)
-            zoom = getattr(cam, "zoom", None)
-        if zoom is not None:
-            self._resize_marker(zoom)
+    # ---------- Kompas ----------
+    def _heading_value(self):
+        """Arah GPS kalau sedang bergerak, kalau diam pakai sensor kompas."""
+        if (
+            self._gps_heading is not None
+            and time.time() - self._gps_heading_ts <= GPS_HEADING_FRESH_S
+        ):
+            return self._gps_heading
+        if self.compass.value is not None:
+            return self.compass.value
+        return self.heading.value()
 
-    def _resize_marker(self, zoom):
-        size = marker_size_for_zoom(zoom)
-        if size == self._marker_size:
+    def _start_compass(self):
+        self._stop_compass()
+        self.compass.reset()
+        self._compass_err = False
+        try:
+            interval = ft.Duration(milliseconds=COMPASS_INTERVAL_MS)
+            self._acc_sensor = ft.Accelerometer(
+                enabled=True, interval=interval,
+                on_reading=self._on_acc, on_error=self._on_compass_error,
+            )
+            self._mag_sensor = ft.Magnetometer(
+                enabled=True, interval=interval,
+                on_reading=self._on_mag, on_error=self._on_compass_error,
+            )
+            self.ctx.page.services.append(self._acc_sensor)
+            self.ctx.page.services.append(self._mag_sensor)
+            self.ctx.page.update()
+        except Exception as e:
+            print("[record] sensor kompas gagal dibuat:", repr(e))
+            self._acc_sensor = self._mag_sensor = None
+
+    def _stop_compass(self):
+        for name in ("_acc_sensor", "_mag_sensor"):
+            sensor = getattr(self, name)
+            if sensor is not None:
+                try:
+                    self.ctx.page.services.remove(sensor)
+                except Exception as e:
+                    print("[record] stop sensor kompas error:", repr(e))
+                setattr(self, name, None)
+        try:
+            self.ctx.page.update()
+        except Exception:
+            pass
+
+    def _set_compass_enabled(self, enabled):
+        if not self.session.recording:
             return
-        self._marker_size = size
-        self.human.width = size
-        self.human.height = size
-        self.human_img.width = size
-        self.human_img.height = size
-        if self.human.visible:
-            self.marker_layer.update()
+        for sensor in (self._acc_sensor, self._mag_sensor):
+            if sensor is not None:
+                try:
+                    sensor.enabled = enabled
+                    sensor.update()
+                except Exception:
+                    pass
+
+    def _on_acc(self, e):
+        self.compass.feed_acc(e.x, e.y, e.z)
+
+    def _on_mag(self, e):
+        if not self.session.recording:
+            return
+        self.compass.feed_mag(e.x, e.y, e.z)
+        self._refresh_compass_ui()
+
+    def _on_compass_error(self, e):
+        if not self._compass_err:
+            self._compass_err = True
+            print("[record] sensor kompas error:", getattr(e, "message", e))
+
+    def _refresh_compass_ui(self):
+        if not self.ui_active:
+            return
+        if time.monotonic() - self._last_vis_ts < COMPASS_UI_MIN_INTERVAL:
+            return
+        self._apply_heading_visuals(update=True)
 
     def _apply_heading_visuals(self, update=True):
-        h = self.heading.value()
-        self.compass_icon.rotate = ft.Rotate(angle=-math.radians(h or 0))
+        h = self._heading_value() or 0.0
+        last = self._last_vis
+        if last is not None and last[1] == self.follow_heading:
+            if abs((h - last[0] + 180) % 360 - 180) < COMPASS_UI_MIN_DELTA:
+                return
+        self._last_vis = (h, self.follow_heading)
+        self._last_vis_ts = time.monotonic()
+
+        self.compass_icon.rotate = ft.Rotate(angle=-math.radians(h))
         self.human.rotate = self.follow_heading
         self.human_icon.rotate = ft.Rotate(
-            angle=0 if self.follow_heading else math.radians(h or 0)
+            angle=0 if self.follow_heading else math.radians(h)
         )
         if update:
             self.compass_icon.update()
@@ -676,31 +767,35 @@ class RecordPage:
                 print("[record] tick error:", repr(e))
             await asyncio.sleep(1)
 
+    @staticmethod
+    def _set_text(ctrl, value):
+        if ctrl.value != value:
+            ctrl.value = value
+            ctrl.update()
+
     def _tick(self):
         s = self.session
         if not self.ui_active:
             return
 
-        self.timer.value = fmt_clock(s.active_seconds(time.time()), s.paused)
-        self.stats.value = f"{fmt_distance(s.distance_m)}  •  {s.calories:.0f} kcal"
+        self._set_text(self.timer, fmt_clock(s.active_seconds(time.time()), s.paused))
+        self._set_text(
+            self.stats, f"{fmt_distance(s.distance_m)}  •  {s.calories:.0f} kcal"
+        )
 
         if s.marker_pos:
             pos = f"{s.marker_pos[0]:.5f}, {s.marker_pos[1]:.5f}"
         else:
             pos = self.gps_status or "Menunggu GPS..."
-        direction = HeadingFilter.label(self.heading.value())
+        direction = HeadingFilter.label(self._heading_value())
         lines = [pos]
         if direction:
             lines.append(direction)
         if s.marker_pos and self.gps_status:
             lines.append(self.gps_status)
-        self.status.value = "\n".join(lines)
+        self._set_text(self.status, "\n".join(lines))
 
-        self._apply_heading_visuals(update=False)
-        self.timer.update()
-        self.stats.update()
-        self.status.update()
-        self.compass_icon.update()
+        self._apply_heading_visuals(update=True)
 
     async def _watchdog(self):
         while self.session.recording:
@@ -747,26 +842,20 @@ class RecordPage:
             pass
 
     def _save_history(self, s, now):
-        base = dict(
+        return HistoryManager.add(
             started_at=s.started_at,
             ended_at=now,
             paused_s=s.paused_seconds(now),
             segments=s.segments,
+            distance_m=s.distance_m,
+            calories=s.calories,
         )
-        try:
-            return HistoryManager.add(
-                **base, distance_m=s.distance_m, calories=s.calories
-            )
-        except TypeError:
-            # HistoryManager.add belum menerima distance_m / calories:
-            # simpan seperti biasa supaya rekaman tidak hilang.
-            print("[record] HistoryManager.add belum mendukung distance_m/calories")
-            return HistoryManager.add(**base)
 
     async def stop_tracking(self):
         s = self.session
         self._set_armed(False)
         self._stop_stream()
+        self._stop_compass()
 
         if self.pipeline:
             self.pipeline.flush()

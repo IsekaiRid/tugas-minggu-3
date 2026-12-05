@@ -1,23 +1,27 @@
 import asyncio
 import inspect
 import logging
-from datetime import date, datetime
+import time
+from datetime import datetime
 
 import flet as ft
 import flet_geolocator as fg
 
 from content._components.ui import (
-    ACCENT, BG, CARD, DIVIDER, ERROR, ICON_BG, MUTED, ORANGE, SOFT, TEXT,
-    button, card, icon_badge, number_filter, outlined_field, section_label, txt,
+    ACCENT, BG, DIVIDER, ICON_BG, MUTED, SOFT,
+    card, section_label, txt,
 )
+from content.page.Kamala.page import KamalaMascotDialog
 from content.service.profile_manager import Profiles
 from content.service.weather_manager import WeatherManager
 
-GPS_TIMEOUT = 20  # detik
-
-# Lokasi GPS disimpan di level modul: hidup selama aplikasi berjalan,
-# jadi GPS cukup dibaca SEKALI per sekali buka aplikasi.
+GPS_TIMEOUT = 20
+MIN_REFRESH = 600  # detik; lewati fetch otomatis jika data masih baru
 _session_geo = {"coords": None, "tried": False, "lock": None}
+
+# Dicek sekali saja, bukan di setiap fetch
+_FETCH_PARAMS = inspect.signature(WeatherManager.fetch).parameters
+_FETCH_HAS_COORDS = "lat" in _FETCH_PARAMS and "lon" in _FETCH_PARAMS
 
 
 async def _read_gps(ctx):
@@ -38,17 +42,15 @@ async def _read_gps(ctx):
     if not await geo.is_location_service_enabled():
         return None
     pos = await asyncio.wait_for(geo.get_current_position(), GPS_TIMEOUT)
-    if pos is None:
-        return None
-    return (pos.latitude, pos.longitude)
+    return (pos.latitude, pos.longitude) if pos else None
 
 
 async def get_session_location(ctx, retry=False):
-    """Ambil lokasi untuk cuaca.
+    """Ambil lokasi untuk cuaca (di-cache per sesi).
 
-    - Kalau sudah pernah berhasil, pakai hasil lama (GPS tidak dibaca lagi).
-    - Kalau pernah gagal, tidak dicoba lagi kecuali retry=True (tombol refresh).
-    - Di desktop (tanpa GPS) hasilnya None, jadi WeatherManager memakai lokasi bawaannya.
+    - Kalau sudah pernah berhasil, pakai hasil lama.
+    - Kalau pernah gagal, tidak dicoba lagi kecuali retry=True.
+    - Di desktop hasilnya None, jadi WeatherManager memakai lokasi bawaannya.
     """
     s = _session_geo
     if s["coords"] is not None:
@@ -76,11 +78,9 @@ async def get_session_location(ctx, retry=False):
 
 
 async def fetch_weather(force, coords):
-    """Panggil WeatherManager.fetch, sertakan lat/lon kalau fungsinya mendukung."""
     kwargs = {"force": force}
     if coords:
-        params = inspect.signature(WeatherManager.fetch).parameters
-        if "lat" in params and "lon" in params:
+        if _FETCH_HAS_COORDS:
             kwargs["lat"], kwargs["lon"] = coords
         else:
             logging.warning("WeatherManager.fetch belum menerima parameter lat/lon")
@@ -123,8 +123,8 @@ class HomePage:
         self.ctx = ctx
         self._loading = False
         self._signature = None
-        self._request_id = 0
-        self._profile_dialog_open = False
+        self._ok_at = 0.0  # waktu (monotonic) terakhir berhasil memuat cuaca
+        self.kamala_dialog = KamalaMascotDialog(ctx.page)
 
         self.location = txt("Memuat lokasi...", size=14, max_lines=1, expand=True)
         self.temp = txt("--°", size=44, weight=ft.FontWeight.W_500)
@@ -134,9 +134,9 @@ class HomePage:
         self.ws_col, self.ws = _stat(ft.Icons.AIR, "Angin")
         self.tcc_col, self.tcc = _stat(ft.Icons.CLOUD_OUTLINED, "Awan")
         self.status = txt("", size=12, color=SOFT, align=ft.TextAlign.CENTER)
-        self.forecast = ft.Row(spacing=12, scroll=ft.ScrollMode.AUTO, height=156)
+        self.forecast = ft.ListView(horizontal=True, spacing=12, height=156)
 
-        now_card = card(ft.Column([
+        self.now_card = card(ft.Column([
             ft.Row([
                 ft.Icon(ft.Icons.LOCATION_ON_OUTLINED, size=22, color=ACCENT),
                 self.location,
@@ -152,74 +152,86 @@ class HomePage:
             ft.Row([self.hu_col, self.ws_col, self.tcc_col], spacing=8),
         ], spacing=14))
 
+        main_content = ft.Column([
+            ft.Container(
+                padding=ft.Padding.only(left=20, right=20, top=20, bottom=24),
+                content=ft.Column([
+                    section_label("CUACA HARI INI"), self.now_card,
+                    section_label("PRAKIRAAN 24 JAM"), self.forecast, self.status,
+                ], spacing=18),
+            ),
+        ], scroll=ft.ScrollMode.AUTO, expand=True)
+
         self.view = ft.Container(
             bgcolor=BG, expand=True,
-            content=ft.Column([
-                ft.Container(
-                    padding=ft.Padding.only(left=20, right=20, top=20, bottom=24),
-                    content=ft.Column([
-                        section_label("CUACA HARI INI"), now_card,
-                        section_label("PRAKIRAAN 24 JAM"), self.forecast, self.status,
-                    ], spacing=18),
-                ),
-            ], scroll=ft.ScrollMode.AUTO, expand=True),
+            content=ft.Stack([main_content, self.kamala_dialog.overlay], expand=True),
         )
 
     # ---------------- siklus halaman ----------------
 
     async def on_enter(self):
-        await self.refresh_weather()
+        # Dialog profil tampil duluan, tidak menunggu GPS/jaringan.
+        # Dibungkus supaya error dialog tidak menghentikan pemuatan cuaca.
         if not Profiles.Exists():
-            self.show_profile_dialog()
+            try:
+                self.kamala_dialog.open_profile_setup()
+            except Exception:
+                logging.exception("Gagal membuka dialog profil")
+        await self.refresh_weather()
 
     async def on_leave(self):
         pass
 
     # ---------------- cuaca ----------------
 
+    def _set_status(self, text):
+        if self.status.value != text:
+            self.status.value = text
+            self.status.update()
+
     async def _on_refresh(self, e):
-        # tombol refresh: kalau GPS sebelumnya gagal, boleh dicoba lagi
         await self.refresh_weather(force=True, retry_gps=True)
 
     async def refresh_weather(self, force=False, retry_gps=False):
         if self._loading:
             return
-        self._loading = True
-        self._request_id += 1
-        rid = self._request_id
+        if not force and time.monotonic() - self._ok_at < MIN_REFRESH:
+            return
 
+        self._loading = True
         result = None
         try:
-            if _session_geo["coords"] is None:
-                self.status.value = "Mencari lokasi GPS..."
-                self.status.update()
+            searching_gps = (
+                self.ctx.is_mobile
+                and _session_geo["coords"] is None
+                and (retry_gps or not _session_geo["tried"])
+            )
+            self._set_status("Mencari lokasi GPS..." if searching_gps else "Memuat cuaca...")
             coords = await get_session_location(self.ctx, retry=retry_gps)
 
-            self.status.value = "Memuat cuaca..."
-            self.status.update()
-            result, error = await fetch_weather(force, coords)
+            if searching_gps:
+                self._set_status("Memuat cuaca...")
+            result, _ = await fetch_weather(force, coords)
         except Exception:
             logging.exception("Gagal meminta data cuaca")
-            result = None
+        finally:
+            self._loading = False
 
-        self._loading = False
-        if rid != self._request_id:
-            return
         self._apply_weather(result)
 
     def _apply_weather(self, result):
         if not result:
-            self.status.value = "Gagal memuat cuaca. Periksa koneksi internet."
-            self.status.update()
+            self._set_status("Gagal memuat cuaca. Periksa koneksi internet.")
             return
         try:
             now_slot, upcoming = WeatherManager.select(result["slots"])
             now_dt = WeatherManager._dt(now_slot["dt"])
+            desc = now_slot.get("desc") or ""
 
             self.location.value = str(result.get("location") or "-")
             self.temp.value = _num(now_slot.get("t"), "°")
-            self.desc.value = now_slot.get("desc") or "-"
-            self.icon.icon = WeatherManager.icon_for(now_slot.get("desc") or "", now_dt.hour)
+            self.desc.value = desc or "-"
+            self.icon.icon = WeatherManager.icon_for(desc, now_dt.hour)
             self.hu.value = _num(now_slot.get("hu"), "%")
             self.ws.value = _num(now_slot.get("ws"), " km/j")
             self.tcc.value = _num(now_slot.get("tcc"), "%")
@@ -232,14 +244,20 @@ class HomePage:
             else:
                 self.status.value = "Sumber: BMKG"
 
-            self._update_forecast(upcoming)
-            self.view.update()
+            # Hanya update bagian yang berubah, bukan seluruh halaman
+            self.now_card.update()
+            self.status.update()
+            if self._update_forecast(upcoming):
+                self.forecast.update()
+
+            if not result.get("stale"):
+                self._ok_at = time.monotonic()
         except Exception:
             logging.exception("Gagal memproses data cuaca")
-            self.status.value = "Data cuaca tidak dapat diproses."
-            self.status.update()
+            self._set_status("Data cuaca tidak dapat diproses.")
 
     def _update_forecast(self, upcoming):
+        """Return True kalau isi forecast berubah."""
         today = datetime.now().date()
         cards = []
         for slot in upcoming:
@@ -247,93 +265,17 @@ class HomePage:
             stamp = dt.strftime("%H:%M")
             if dt.date() != today:
                 stamp = "Bsk " + stamp
+            desc = slot.get("desc") or ""
             cards.append((
                 stamp,
-                WeatherManager.icon_for(slot.get("desc") or "", dt.hour),
+                WeatherManager.icon_for(desc, dt.hour),
                 _num(slot.get("t"), "°"),
-                slot.get("desc") or "-",
+                desc or "-",
             ))
 
         signature = tuple((s, str(i), t, d) for s, i, t, d in cards)
         if signature == self._signature:
-            return
+            return False
         self._signature = signature
         self.forecast.controls = [_slot_card(*c) for c in cards]
-
-    # ---------------- dialog buat profil ----------------
-
-    def show_profile_dialog(self):
-        if self._profile_dialog_open:
-            return
-        self._profile_dialog_open = True
-        page = self.ctx.page
-
-        nama = outlined_field("Nama")
-        tanggal = outlined_field("Tanggal lahir", read_only=True,
-                                 suffix_icon=ft.Icons.CALENDAR_MONTH)
-        berat = outlined_field("Berat badan (kg)", keyboard_type=ft.KeyboardType.NUMBER,
-                               input_filter=number_filter())
-        tinggi = outlined_field("Tinggi badan (cm)", keyboard_type=ft.KeyboardType.NUMBER,
-                                input_filter=number_filter())
-
-        def picked(e):
-            if e.control.value:
-                tanggal.value = e.control.value.strftime("%d/%m/%Y")
-                tanggal.error = None
-                tanggal.update()
-
-        def open_picker(e):
-            try:
-                d = datetime.strptime(tanggal.value, "%d/%m/%Y")
-            except (ValueError, TypeError):
-                d = datetime(2000, 1, 1)
-            page.show_dialog(ft.DatePicker(
-                value=d, first_date=datetime(1900, 1, 1),
-                last_date=datetime.combine(date.today(), datetime.min.time()),
-                on_change=picked,
-            ))
-
-        tanggal.on_click = open_picker
-
-        def to_float(text):
-            try:
-                v = float(str(text).replace(",", "."))
-                return v if v > 0 else None
-            except ValueError:
-                return None
-
-        def save(e):
-            n = nama.value.strip()
-            try:
-                datetime.strptime(tanggal.value.strip(), "%d/%m/%Y")
-                tgl_ok = True
-            except ValueError:
-                tgl_ok = False
-            b, t = to_float(berat.value), to_float(tinggi.value)
-
-            nama.error = None if n else "Wajib diisi"
-            tanggal.error = None if tgl_ok else "Pilih tanggal lahir"
-            berat.error = None if b else "Isi angka > 0"
-            tinggi.error = None if t else "Isi angka > 0"
-            for f in (nama, tanggal, berat, tinggi):
-                f.update()
-            if not (n and tgl_ok and b and t):
-                return
-
-            try:
-                Profiles.CreateData(n, tanggal.value.strip(), b, t)
-            except Exception:
-                logging.exception("Gagal menyimpan profil")
-                return
-            self._profile_dialog_open = False
-            page.pop_dialog()
-
-        page.show_dialog(ft.AlertDialog(
-            modal=True, scrollable=True, bgcolor="#F3EDF7",
-            title=ft.Text("Buat Profil"),
-            content=ft.Column([
-                txt("Isi data dirimu dulu sebelum mulai.", color=MUTED),
-                nama, tanggal, berat, tinggi,
-            ], tight=True, spacing=14, width=320),
-            actions=[button("Simpan", save, bgcolor=ORANGE)],
-        ))
+        return True

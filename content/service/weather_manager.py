@@ -1,4 +1,4 @@
-"""Cuaca BMKG. Jaringan dijalankan di thread (asyncio.to_thread)."""
+"""Cuaca via Open-Meteo (langsung pakai latitude & longitude)."""
 import asyncio
 import json
 import ssl
@@ -11,14 +11,34 @@ import flet as ft
 
 from content.config.paths import Paths
 
-API_URL = "https://api.bmkg.go.id/publik/prakiraan-cuaca"
-DEFAULT_ADM4 = "32.73.01.1004"
+OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+DEFAULT_COORDS = (-6.9147, 107.6098) 
 CACHE_TTL = 600
 TIMEOUT = 15
 
+WMO_DESC = {
+    0: "Cerah",
+    1: "Cerah Berawan",
+    2: "Berawan",
+    3: "Mendung",
+    45: "Kabut",
+    48: "Kabut",
+    51: "Gerimis",
+    53: "Gerimis",
+    55: "Gerimis",
+    61: "Hujan",
+    63: "Hujan",
+    65: "Hujan Lebat",
+    80: "Hujan Lokal",
+    81: "Hujan",
+    82: "Hujan Lebat",
+    95: "Hujan Petir",
+    96: "Hujan Petir",
+    99: "Hujan Petir",
+}
+
 
 def _ssl_context():
-    # Python di Android tidak selalu punya CA store sistem -> pakai certifi.
     try:
         import certifi
         return ssl.create_default_context(cafile=certifi.where())
@@ -30,68 +50,85 @@ class WeatherManager:
     _mem = None
 
     @classmethod
-    async def fetch(cls, adm4=DEFAULT_ADM4, force=False):
-        """Return (result, error). result bisa tetap ada walau error (cache lama)."""
+    async def fetch(cls, lat=None, lon=None, force=False, **kwargs):
+        if lat is None or lon is None:
+            lat, lon = DEFAULT_COORDS
+        lat, lon = float(lat), float(lon)
+        key = f"{lat:.3f},{lon:.3f}"
+
         mem = cls._mem
-        if (not force and mem and mem["adm4"] == adm4
-                and time.time() - mem["fetched_at"] < CACHE_TTL):
+        if (not force and mem and mem.get("coord_key") == key
+                and (time.time() - mem["fetched_at"]) < CACHE_TTL):
             return mem, None
 
         try:
-            raw = await asyncio.to_thread(cls._download, adm4)
-            result = cls.parse(raw, adm4)
+            raw = await asyncio.to_thread(cls._download, lat, lon)
+            result = cls.parse(raw, lat, lon, key)
             cls._mem = result
             cls._save(result)
             return result, None
         except Exception as e:
-            cached = cls._load(adm4)
+            cached = cls._load(key)
             return (dict(cached, stale=True) if cached else None), str(e)
 
     @staticmethod
-    def _download(adm4):
-        url = f"{API_URL}?{urllib.parse.urlencode({'adm4': adm4})}"
+    def _download(lat, lon):
+        query = urllib.parse.urlencode({
+            "latitude": lat,
+            "longitude": lon,
+            "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,cloud_cover,weather_code",
+            "hourly": "temperature_2m,relative_humidity_2m,wind_speed_10m,cloud_cover,weather_code",
+            "timezone": "auto",
+            "forecast_days": 2,
+        })
+        url = f"{OPEN_METEO_URL}?{query}"
         req = urllib.request.Request(url, headers={"User-Agent": "JagJag/0.1"})
         with urllib.request.urlopen(req, timeout=TIMEOUT, context=_ssl_context()) as r:
             return json.loads(r.read().decode("utf-8"))
 
-    # ------------------------------------------------------------------
     @staticmethod
     def _dt(text):
         try:
-            return datetime.strptime(str(text)[:19], "%Y-%m-%d %H:%M:%S")
+            clean = str(text).replace("T", " ")[:19]
+            if len(clean) == 16:
+                clean += ":00"
+            return datetime.strptime(clean, "%Y-%m-%d %H:%M:%S")
         except ValueError:
             return None
 
     @classmethod
-    def parse(cls, data, adm4):
-        lokasi = data.get("lokasi") or {}
-        first = (data.get("data") or [{}])[0]
+    def parse(cls, data, lat, lon, key):
+        hourly = data.get("hourly") or {}
+        times = hourly.get("time") or []
+        temps = hourly.get("temperature_2m") or []
+        hus = hourly.get("relative_humidity_2m") or []
+        wss = hourly.get("wind_speed_10m") or []
+        tccs = hourly.get("cloud_cover") or []
+        codes = hourly.get("weather_code") or []
 
         slots = []
-        for day in first.get("cuaca", []):
-            for s in day:
-                slots.append({
-                    "dt": str(s.get("local_datetime", "")),
-                    "t": s.get("t"),
-                    "hu": s.get("hu"),
-                    "ws": s.get("ws"),
-                    "tcc": s.get("tcc"),
-                    "desc": s.get("weather_desc") or "",
-                })
+        for i, t_str in enumerate(times):
+            dt_obj = cls._dt(t_str)
+            if not dt_obj:
+                continue
+            code = codes[i] if i < len(codes) else 0
+            desc = WMO_DESC.get(int(code) if code is not None else -1, "Berawan")
+            slots.append({
+                "dt": dt_obj.strftime("%Y-%m-%d %H:%M:%S"),
+                "t": temps[i] if i < len(temps) else None,
+                "hu": hus[i] if i < len(hus) else None,
+                "ws": wss[i] if i < len(wss) else None,
+                "tcc": tccs[i] if i < len(tccs) else None,
+                "desc": desc,
+            })
 
-        slots = [s for s in slots if cls._dt(s["dt"])]
-        slots.sort(key=lambda s: s["dt"])
         if not slots:
             raise ValueError("Data cuaca kosong")
 
-        place = ", ".join(
-            x for x in (lokasi.get("desa"), lokasi.get("kecamatan"), lokasi.get("kotkab")) if x
-        )
-
         return {
-            "adm4": adm4,
+            "coord_key": key,
             "fetched_at": time.time(),
-            "location": place or adm4,
+            "location": f"{lat:.4f}, {lon:.4f}",
             "slots": slots,
             "stale": False,
         }
@@ -111,26 +148,22 @@ class WeatherManager:
     def icon_for(desc, hour):
         d = (desc or "").lower()
         night = hour < 6 or hour >= 18
-
         if "petir" in d:
             return ft.Icons.THUNDERSTORM
         if "lebat" in d:
             return ft.Icons.WATER_DROP
-        if "hujan" in d:
+        if "hujan" in d or "gerimis" in d:
             return ft.Icons.UMBRELLA
-        if "kabut" in d or "kabur" in d:
+        if "kabut" in d:
             return ft.Icons.FOGGY
-        if "asap" in d:
-            return ft.Icons.DEHAZE
         if "cerah berawan" in d:
             return ft.Icons.NIGHTS_STAY if night else ft.Icons.FILTER_DRAMA
-        if "berawan" in d:
+        if "berawan" in d or "mendung" in d:
             return ft.Icons.CLOUD
         if "cerah" in d:
             return ft.Icons.NIGHTLIGHT_ROUND if night else ft.Icons.WB_SUNNY
         return ft.Icons.CLOUD
 
-    # ------------------------------------------------------------------
     @classmethod
     def _save(cls, result):
         try:
@@ -139,6 +172,6 @@ class WeatherManager:
             print("[weather] gagal simpan cache:", e)
 
     @classmethod
-    def _load(cls, adm4):
+    def _load(cls, key):
         data = Paths.read_json(Paths.WEATHER_CACHE)
-        return data if isinstance(data, dict) and data.get("adm4") == adm4 else None
+        return data if isinstance(data, dict) and data.get("coord_key") == key else None
