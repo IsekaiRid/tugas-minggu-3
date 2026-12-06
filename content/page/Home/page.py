@@ -15,7 +15,8 @@ from content.page.Kamala.page import KamalaMascotDialog
 from content.service.profile_manager import Profiles
 from content.service.weather_manager import WeatherManager
 
-GPS_TIMEOUT = 20
+GPS_TIMEOUT = 12       # detik; dulu 20
+LAST_KNOWN_TIMEOUT = 3  # detik
 MIN_REFRESH = 600  # detik; lewati fetch otomatis jika data masih baru
 _session_geo = {"coords": None, "tried": False, "lock": None}
 
@@ -46,7 +47,10 @@ async def ensure_geo(ctx):
 
 
 async def _read_gps(ctx):
-    """Baca posisi GPS satu kali. Hasil: (lat, lon) atau None."""
+    """Baca posisi GPS satu kali. Hasil: (lat, lon) atau None.
+
+    Urutan: posisi terakhir (hampir instan) -> posisi baru (akurasi LOW).
+    """
     geo = await ensure_geo(ctx)
     print("[gps] geolocator siap")
 
@@ -71,9 +75,17 @@ async def _read_gps(ctx):
         print("[gps] GPS mati")
         return None
 
-    # Cuaca tidak butuh akurasi tinggi: LOW jauh lebih cepat dapat fix
-    print("[gps] ambil posisi...")
-    pos = None
+    # 1) Posisi terakhir: hampir instan, cukup untuk cuaca
+    print("[gps] coba posisi terakhir...")
+    try:
+        last = await asyncio.wait_for(geo.get_last_known_position(), LAST_KNOWN_TIMEOUT)
+        if last:
+            return (last.latitude, last.longitude)
+    except Exception as e:
+        print("[gps] posisi terakhir gagal:", repr(e))
+
+    # 2) Tidak ada cache: minta posisi baru (cuaca tidak butuh akurasi tinggi)
+    print("[gps] ambil posisi baru...")
     try:
         pos = await asyncio.wait_for(
             geo.get_current_position(
@@ -83,13 +95,10 @@ async def _read_gps(ctx):
             ),
             GPS_TIMEOUT,
         )
+        return (pos.latitude, pos.longitude) if pos else None
     except asyncio.TimeoutError:
-        print("[gps] timeout, coba posisi terakhir")
-        try:
-            pos = await asyncio.wait_for(geo.get_last_known_position(), 5)
-        except Exception as e:
-            print("[gps] posisi terakhir gagal:", repr(e))
-    return (pos.latitude, pos.longitude) if pos else None
+        print("[gps] timeout")
+        return None
 
 
 async def get_session_location(ctx, retry=False):

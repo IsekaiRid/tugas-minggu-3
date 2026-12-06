@@ -21,8 +21,11 @@ from content.util.math_location import (
 
 STOP_CONFIRM_SECONDS = 3
 WATCHDOG_STALE = 30.0
-WATCHDOG_FIRST_FIX = 90.0
 GPS_INTERVAL_MS = 1500
+
+# Pratinjau posisi mentah / warm start
+PREVIEW_MAX_ACCURACY = 150.0   # meter; posisi mentah lebih buruk dari ini tidak ditampilkan
+LAST_KNOWN_TIMEOUT = 3         # detik
 
 MAP_INITIAL_ZOOM = 16
 MAP_MIN_ZOOM = 10
@@ -49,11 +52,6 @@ def ease_out_quad(t):
 
 
 def tilt_compensated_heading(acc, mag):
-    """Arah 0-360 (0 = utara magnetik) dari accelerometer + magnetometer.
-
-    Rumusnya sama dengan SensorManager.getRotationMatrix milik Android.
-    HP datar -> arah ujung atas HP. HP ditegakkan -> arah kamera belakang.
-    """
     ax, ay, az = acc
     ex, ey, ez = mag
     hx = ey * az - ez * ay
@@ -446,6 +444,7 @@ class RecordPage:
             if self.ctx.is_mobile:
                 self._start_stream()
                 self._start_compass()
+                self._spawn(self._warm_start)
             else:
                 self._spawn(simulate_walk, self.pipeline, lambda: self.session.recording)
         except Exception as e:
@@ -475,6 +474,8 @@ class RecordPage:
                 accuracy=fg.GeolocatorPositionAccuracy.BEST,
                 distance_filter=0,
                 interval_duration=ft.Duration(milliseconds=GPS_INTERVAL_MS),
+                # Kalau fused provider lambat di HP tertentu, coba tambahkan:
+                # force_location_manager=True,
                 foreground_notification_config=fg.ForegroundNotificationConfiguration(
                     notification_title="JAGJAG sedang merekam",
                     notification_text="Rute aktivitasmu sedang direkam.",
@@ -507,6 +508,25 @@ class RecordPage:
                 print("[record] stop stream error:", repr(e))
             self.geo = None
 
+    async def _warm_start(self):
+        """Tampilkan posisi terakhir yang diketahui supaya peta tidak kosong
+        selama menunggu fix GPS pertama."""
+        try:
+            geo = await ensure_geo(self.ctx)
+            pos = await asyncio.wait_for(geo.get_last_known_position(), LAST_KNOWN_TIMEOUT)
+        except Exception as e:
+            print("[record] warm start gagal:", repr(e))
+            return
+        if (
+            pos
+            and self.session.recording
+            and self.ui_active
+            and not self.session.marker_pos
+        ):
+            self._move_marker(pos.latitude, pos.longitude, animate=False)
+            self.centered = True
+            await self._center(pos.latitude, pos.longitude)
+
     def _on_geo_error(self, e):
         print("[record] geo error:", repr(getattr(e, "data", e)))
         self.gps_status = f"GPS error: {str(getattr(e, 'data', e))[:60]}"
@@ -531,6 +551,14 @@ class RecordPage:
             fh = self.heading.value()
             self._gps_heading = (fh if fh is not None else hd) % 360
             self._gps_heading_ts = now
+
+        # Pratinjau: tampilkan posisi mentah sebelum lolos filter pipeline
+        if self.ui_active and not s.marker_pos and acc <= PREVIEW_MAX_ACCURACY:
+            self._move_marker(pos.latitude, pos.longitude, animate=False)
+            if not self.centered:
+                self.centered = True
+                self._cancel_center()
+                self._center_task = self._spawn(self._center, pos.latitude, pos.longitude)
 
         ok = self.pipeline.feed(pos.latitude, pos.longitude, acc, ts)
         if ok:
@@ -817,20 +845,21 @@ class RecordPage:
             await asyncio.sleep(5)
             if not self.session.recording or not self.ctx.is_mobile:
                 continue
-            waited = time.monotonic() - self._started_mono
             if not self._last_raw:
-                self.gps_status = f"Menunggu sinyal GPS ({int(waited)} dtk)..."
-                stale = waited > WATCHDOG_FIRST_FIX
-            else:
-                stale = time.time() - self._last_raw > WATCHDOG_STALE
-            if stale:
-                self.gps_status = "Tidak ada sinyal, mendaftar ulang GPS..."
+                # Belum pernah dapat fix: mendaftar ulang stream tidak membantu,
+                # cukup beri info ke pengguna.
+                waited = time.monotonic() - self._started_mono
+                self.gps_status = (
+                    f"Mencari sinyal GPS ({int(waited)} dtk). Coba di tempat terbuka."
+                )
+                continue
+            if time.time() - self._last_raw > WATCHDOG_STALE:
+                self.gps_status = "Sinyal hilang, mendaftar ulang GPS..."
                 try:
                     self._start_stream()
                 except Exception as e:
                     print("[record] restart stream gagal:", repr(e))
                 self._last_raw = time.time()
-                self._started_mono = time.monotonic()
 
     # ---------- Stop ----------
     async def _on_stop_pressed(self, e):
