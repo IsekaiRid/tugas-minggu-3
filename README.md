@@ -571,6 +571,43 @@ Pada Android, penyimpanan menggunakan direktori privat aplikasi.
 
 ---
 
+## 📋 Log Pembaruan Versi
+
+### Versi 1.4 RC1
+- Memperbaiki bug besar pada proses perekaman GPS.
+- Meningkatkan stabilitas pembacaan lokasi, filter koordinat, serta pemisahan segmen perjalanan.
+- Memperbaiki alur penekanan STOP dua kali dan penyimpanan rute.
+- Menyempurnakan sinkronisasi data pada saat pindah halaman atau aplikasi masuk ke latar belakang.
+- Menyediakan mode rilis kandidat untuk pengujian lanjutan sebelum versi stabil.
+
+### Versi 1.3
+- Menambahkan **Kamala**, maskot pendamping aplikasi yang menampilkan pesan motivasi sesuai profil dan aktivitas pengguna.
+- Menambahkan dukungan untuk catatan kegiatan atau keseharian dari aplikasi Kamala.
+- Memperbarui pemuatan data cuaca agar posisi pengguna selalu diperbarui secara tepat.
+- Menambahkan pembaruan cuaca berdasarkan perpindahan lokasi lebih dari 3 km dan cache untuk pemakaian offline.
+- Melakukan bug fix pada pemrosesan waktu, pemilihan slot cuaca, dan tampilan kartu prakiraan.
+
+### Versi 1.2
+- Bug fix pada navigasi halaman dan siklus hidup aplikasi.
+- Bug fix pada penyimpanan riwayat serta penghitungan jarak dan durasi.
+- Memperbaiki tampilan statistik aktivitas harian dan pengelompokan data 7/30 hari.
+- Menambah ketahanan aplikasi terhadap error data profil, jadwal, dan riwayat yang tidak valid.
+
+### Versi 1.1
+- Melakukan pemutakhiran penerapan framework Flet ke versi **1.1.4**.
+- Menambahkan estimasi kalori dengan memperhitungkan jarak, durasi, dan berat badan pengguna.
+- Menambahkan tampilan grafik kalori serta jarak pada riwayat aktivitas.
+- Menyempurnakan pengelolaan GPS, kompas, status sinyal, dan indikator pergerakan.
+- Memperbaiki bug navigasi, cache cuaca, notifikasi, dan penyimpanan data lokal.
+
+### Versi 1.0
+- Rilis awal JAGJAG berbasis Flet untuk Android dan Desktop.
+- Melakukan migrasi antarmuka dan alur aplikasi dari Kivy/KivyMD ke **Flet 1.1.4**.
+- Menambahkan perekaman GPS, peta interaktif, profil kesehatan, jadwal makan, dan riwayat perjalanan.
+- Menambahkan data cuaca berbasis koordinat, penghitungan IMT, dan sistem Crash Log.
+
+---
+
 ## 📄 Lisensi
 
 Proyek JAGJAG dikembangkan untuk tujuan pembelajaran, pengembangan perangkat lunak, dan implementasi teknologi pada bidang kesehatan dan kebugaran.
