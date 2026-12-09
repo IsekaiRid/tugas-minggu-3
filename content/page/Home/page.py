@@ -1,174 +1,29 @@
-import asyncio
 import inspect
 import logging
 import time
 from datetime import datetime
 
 import flet as ft
-import flet_geolocator as fg
 
 from content._components.ui import (
     ACCENT, BG, DIVIDER, ICON_BG, MUTED, SOFT,
     card, section_label, txt,
 )
 from content.page.Kamala.page import KamalaMascotDialog
+from content.service.location_store import get_coords
 from content.service.profile_manager import Profiles
 from content.service.weather_manager import WeatherManager
+from content.util.math_location import distance_m
 
-GPS_TIMEOUT = 12        # detik; posisi baru untuk cuaca
-LAST_KNOWN_TIMEOUT = 3  # detik
-MIN_REFRESH = 600       # detik; lewati fetch otomatis jika data masih baru
-_session_geo = {"coords": None, "tried": False, "lock": None}
-_geo_setup = {"lock": None}
+MIN_REFRESH = 600  # detik; lewati fetch otomatis jika data masih baru
+
+# Home tidak memakai GPS. Posisi cuaca = pusat Kota Bandung sampai halaman
+# Record mengirim posisi baru lewat location_store.
+MOVE_REFRESH_M = 3000  # pindah lebih dari ini -> muat ulang cuaca
 
 # Dicek sekali saja, bukan di setiap fetch
 _FETCH_PARAMS = inspect.signature(WeatherManager.fetch).parameters
 _FETCH_HAS_COORDS = "lat" in _FETCH_PARAMS and "lon" in _FETCH_PARAMS
-
-
-# ---------------- helper GPS (dipakai juga oleh halaman Record) ----------------
-
-async def ensure_geo(ctx):
-    """Pastikan Geolocator terdaftar di page.services sebelum dipakai.
-
-    Tanpa ini, semua `await geo...` bisa menggantung tanpa error.
-    Dilindungi lock supaya pemanggilan bersamaan (mis. preflight + warm start
-    di halaman Record) tidak memakai geolocator yang belum siap.
-    """
-    if _geo_setup["lock"] is None:
-        _geo_setup["lock"] = asyncio.Lock()
-    async with _geo_setup["lock"]:
-        geo = getattr(ctx, "geolocator", None)
-        if geo is None:
-            geo = getattr(ctx, "_geo_ready", None)
-        if geo is None:
-            geo = fg.Geolocator()
-            try:
-                ctx.geolocator = geo
-            except Exception:
-                ctx._geo_ready = geo
-        if geo not in ctx.page.services:
-            ctx.page.services.append(geo)
-            ctx.page.update()
-            await asyncio.sleep(0.5)  # beri waktu service terpasang di sisi Flutter
-        return geo
-
-
-def remember_coords(lat, lon):
-    """Simpan posisi terakhir yang valid supaya halaman lain bisa memakainya."""
-    _session_geo["coords"] = (lat, lon)
-
-
-def last_known_coords():
-    return _session_geo["coords"]
-
-
-def _android_config(accuracy, force_lm=False):
-    """Konfigurasi Android untuk get_current_position."""
-    try:
-        return fg.GeolocatorAndroidConfiguration(
-            accuracy=accuracy,
-            force_location_manager=force_lm,
-        )
-    except TypeError:
-        # Versi flet_geolocator lama tanpa force_location_manager
-        return fg.GeolocatorConfiguration(accuracy=accuracy)
-
-
-async def _read_gps(ctx):
-    """Baca posisi GPS satu kali. Hasil: (lat, lon) atau None.
-
-    Urutan: posisi terakhir (hampir instan) -> posisi baru (akurasi LOW)
-    -> posisi baru lewat LocationManager langsung (untuk HP yang fused-nya lambat).
-    """
-    geo = await ensure_geo(ctx)
-    print("[gps] geolocator siap")
-
-    status = await asyncio.wait_for(geo.get_permission_status(), 5)
-    if status in (
-        fg.GeolocatorPermissionStatus.DENIED,
-        fg.GeolocatorPermissionStatus.UNABLE_TO_DETERMINE,
-    ):
-        print("[gps] minta izin...")
-        # beri waktu cukup supaya user sempat menjawab dialog izin
-        status = await asyncio.wait_for(geo.request_permission(), 30)
-    if status in (
-        fg.GeolocatorPermissionStatus.DENIED,
-        fg.GeolocatorPermissionStatus.DENIED_FOREVER,
-        fg.GeolocatorPermissionStatus.UNABLE_TO_DETERMINE,
-    ):
-        print("[gps] izin ditolak:", status)
-        return None
-
-    print("[gps] cek GPS aktif...")
-    if not await asyncio.wait_for(geo.is_location_service_enabled(), 5):
-        print("[gps] GPS mati")
-        return None
-
-    # 1) Posisi terakhir: hampir instan, cukup untuk cuaca
-    print("[gps] coba posisi terakhir...")
-    try:
-        last = await asyncio.wait_for(geo.get_last_known_position(), LAST_KNOWN_TIMEOUT)
-        if last:
-            return (last.latitude, last.longitude)
-    except Exception as e:
-        print("[gps] posisi terakhir gagal:", repr(e))
-
-    # 2) Tidak ada cache: minta posisi baru (cuaca tidak butuh akurasi tinggi)
-    attempts = [
-        ("fused", fg.GeolocatorConfiguration(accuracy=fg.GeolocatorPositionAccuracy.LOW)),
-    ]
-    if ctx.page.platform == ft.PagePlatform.ANDROID:
-        attempts.append(
-            ("location_manager",
-             _android_config(fg.GeolocatorPositionAccuracy.LOW, force_lm=True))
-        )
-
-    for name, cfg in attempts:
-        print(f"[gps] ambil posisi baru ({name})...")
-        try:
-            pos = await asyncio.wait_for(
-                geo.get_current_position(configuration=cfg), GPS_TIMEOUT
-            )
-            if pos:
-                return (pos.latitude, pos.longitude)
-        except asyncio.TimeoutError:
-            print(f"[gps] timeout ({name})")
-        except Exception as e:
-            print(f"[gps] gagal ({name}):", repr(e))
-    return None
-
-
-async def get_session_location(ctx, retry=False):
-    """Ambil lokasi untuk cuaca (di-cache per sesi).
-
-    - Kalau sudah pernah berhasil, pakai hasil lama.
-    - Kalau pernah gagal, tidak dicoba lagi kecuali retry=True.
-    - Di desktop hasilnya None, jadi WeatherManager memakai lokasi bawaannya.
-    """
-    s = _session_geo
-    if s["coords"] is not None:
-        return s["coords"]
-    if s["tried"] and not retry:
-        return None
-
-    if s["lock"] is None:
-        s["lock"] = asyncio.Lock()
-    async with s["lock"]:
-        if s["coords"] is not None:
-            return s["coords"]
-        if s["tried"] and not retry:
-            return None
-        s["tried"] = True
-        if not ctx.is_mobile:
-            return None
-        try:
-            s["coords"] = await _read_gps(ctx)
-        except asyncio.TimeoutError:
-            logging.warning("GPS timeout saat mengambil lokasi cuaca")
-        except Exception:
-            logging.exception("Gagal membaca GPS untuk cuaca")
-        return s["coords"]
 
 
 async def fetch_weather(force, coords):
@@ -176,12 +31,10 @@ async def fetch_weather(force, coords):
     if coords:
         if _FETCH_HAS_COORDS:
             kwargs["lat"], kwargs["lon"] = coords
-        else:
-            logging.warning("WeatherManager.fetch belum menerima parameter lat/lon")
+        # kalau fetch() belum menerima lat/lon, WeatherManager memakai
+        # lokasi bawaannya sendiri
     return await WeatherManager.fetch(**kwargs)
 
-
-# ---------------- UI helper ----------------
 
 def _num(value, suffix=""):
     try:
@@ -220,6 +73,7 @@ class HomePage:
         self._loading = False
         self._signature = None
         self._ok_at = 0.0  # waktu (monotonic) terakhir berhasil memuat cuaca
+        self._coords = None  # koordinat yang dipakai pada pemuatan terakhir
         self.kamala_dialog = KamalaMascotDialog(ctx.page)
 
         self.location = txt("Memuat lokasi...", size=14, max_lines=1, expand=True)
@@ -266,7 +120,7 @@ class HomePage:
     # ---------------- siklus halaman ----------------
 
     async def on_enter(self):
-        # Dialog profil tampil duluan, tidak menunggu GPS/jaringan.
+        # Dialog profil tampil duluan, tidak menunggu jaringan.
         # Dibungkus supaya error dialog tidak menghentikan pemuatan cuaca.
         if not Profiles.Exists():
             try:
@@ -286,34 +140,34 @@ class HomePage:
             self.status.update()
 
     async def _on_refresh(self, e):
-        await self.refresh_weather(force=True, retry_gps=True)
+        await self.refresh_weather(force=True)
 
-    async def refresh_weather(self, force=False, retry_gps=False):
+    async def refresh_weather(self, force=False):
         if self._loading:
             return
-        if not force and time.monotonic() - self._ok_at < MIN_REFRESH:
+
+        coords = get_coords()
+        moved = (
+            self._coords is None
+            or distance_m(self._coords[0], self._coords[1], coords[0], coords[1])
+            > MOVE_REFRESH_M
+        )
+        if not force and not moved and time.monotonic() - self._ok_at < MIN_REFRESH:
             return
 
         self._loading = True
         result = None
         try:
-            searching_gps = (
-                self.ctx.is_mobile
-                and _session_geo["coords"] is None
-                and (retry_gps or not _session_geo["tried"])
-            )
-            self._set_status("Mencari lokasi GPS..." if searching_gps else "Memuat cuaca...")
-            coords = await get_session_location(self.ctx, retry=retry_gps)
-
-            if searching_gps:
-                self._set_status("Memuat cuaca...")
-            result, _ = await fetch_weather(force, coords)
+            self._set_status("Memuat cuaca...")
+            result, _ = await fetch_weather(force or moved, coords)
         except Exception:
             logging.exception("Gagal meminta data cuaca")
         finally:
             self._loading = False
 
         self._apply_weather(result)
+        if result and not result.get("stale"):
+            self._coords = coords
 
     def _apply_weather(self, result):
         if not result:

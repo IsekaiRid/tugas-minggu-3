@@ -7,68 +7,54 @@ import flet_geolocator as fg
 import flet_map as fm
 
 from content._components.ui import BG, ERROR, MUTED, ORANGE, SURFACE, button, txt
-from content.page.Home.page import (  # sesuaikan path dengan lokasi home.py
-    ensure_geo,
-    last_known_coords,
-    remember_coords,
-)
 from content.page.Map.page import DEFAULT_CENTER, make_tile_layer
+from content.service import location_store
 from content.service.heading import HeadingFilter
 from content.service.history_manager import HistoryManager
 from content.service.tracker import Pipeline, simulate_walk
 from content.util.math_location import (
+    distance_m,
     fmt_clock,
     fmt_distance,
     movement_meters_calories,
     valid_weight,
 )
 
-# ---------- Mode diagnosa / ringan ----------
-# Log menunjukkan ANR (UI thread macet) setelah rekaman dimulai. Matikan fitur
-# berat dulu; nyalakan satu per satu setelah GPS terbukti masuk.
-ENABLE_COMPASS = False   # sensor accelerometer + magnetometer
-ENABLE_GLIDE = False     # animasi marker (banyak marker_layer.update)
-ENABLE_POLL = True       # polling get_current_position (jalur yang sama dengan Home)
-USE_STREAM = False       # True = Geolocator stream kedua + foreground service
-ALLOW_NETWORK_FALLBACK = True  # GPS belum dapat sinyal -> pakai lokasi jaringan (kurang akurat)
-SHOW_DEBUG = True        # tampilkan penghitung S/P/E di kartu status
-
+# ---------- Ringkas: satu stream GPS, satu ticker, sensor ringan ----------
+ENABLE_COMPASS = True    # False = matikan sensor kompas (untuk mencari sumber lag)
+SHOW_DEBUG = True        # tampilkan "lag" loop Python di kartu status
 STOP_CONFIRM_SECONDS = 3
-WATCHDOG_STALE = 30.0
-GPS_INTERVAL_MS = 1500
+GPS_INTERVAL_MS = 2000      # interval stream GPS (lebih jarang = lebih ringan)
+GPS_LOST_AFTER = 30.0       # detik tanpa posisi -> tampilkan "sinyal hilang"
+GPS_HEARTBEAT_LOG = 10.0      # log diagnostik setiap 10 detik, bukan setiap fix
+TICK_SECONDS = 0.5          # satu-satunya loop UI (timer, status, arah kompas)
 
-# ---------- Cadangan GPS ----------
-POLL_INTERVAL = 1.5        # detik antar percobaan polling
-POLL_STALE_AFTER = 4.0     # polling aktif jika stream diam selama ini
-POLL_TIMEOUT = 15          # detik per get_current_position
-STREAM_FALLBACK_S = 15.0   # stream belum pernah hidup -> coba tanpa foreground service
+# ---------- Gerak marker mulus ----------
+ENABLE_GLIDE = True                       # False = marker langsung loncat
+GLIDE_SECONDS = GPS_INTERVAL_MS / 1000 * 0.95  # tiba tepat sebelum fix berikutnya
+GLIDE_FPS = 8                             # frame per detik animasi marker
+GLIDE_MAX_M = 60.0                        # loncatan lebih jauh: langsung pindah
+GLIDE_LAG_LIMIT = 0.3                     # loop Python telat segini: animasi dimatikan sementara
+MARKER_MIN_MOVE_M = 2.0                   # gerak lebih kecil dari ini diabaikan (anti goyang)
 
-# Pratinjau posisi mentah / warm start
-PREVIEW_MAX_ACCURACY = 150.0   # meter; posisi mentah lebih buruk dari ini tidak ditampilkan
-LAST_KNOWN_TIMEOUT = 3         # detik
+PREVIEW_MAX_ACCURACY = 150.0  # meter; posisi mentah lebih buruk tidak ditampilkan
 
 MAP_INITIAL_ZOOM = 16
 MAP_MIN_ZOOM = 10
 MAP_MAX_ZOOM = 21
 MARKER_SIZE = 20
 
-GLIDE_STEPS = 4
-GLIDE_SECONDS = 0.35
-
 # ---------- Kompas ----------
-COMPASS_INTERVAL_MS = 500       # interval sensor (dulu 150, dikurangi supaya tidak membebani)
-COMPASS_UI_MIN_INTERVAL = 0.15  # detik, batas update ikon kompas
-COMPASS_UI_MIN_DELTA = 2.0      # derajat, perubahan minimal agar ikon diupdate
+ACC_INTERVAL_MS = 1000          # accelerometer pelan (hanya koreksi miring)
+MAG_INTERVAL_MS = 400           # magnetometer
+COMPASS_UI_MIN_DELTA = 5.0      # derajat; perubahan minimal agar ikon diupdate
+HEADING_UI_EVERY = 2            # ikon arah diupdate tiap N tick (= tiap 1 detik)
 GPS_HEADING_MIN_SPEED = 1.0     # m/s, di bawah ini arah GPS tidak dipercaya
 GPS_HEADING_FRESH_S = 4.0       # arah GPS dianggap segar selama ini
 ACC_ALPHA = 0.2
 MAG_ALPHA = 0.25
 HEADING_ALPHA = 0.3
 TILT_FLAT_THRESHOLD = 0.7       # |az|/g di atas ini = HP dianggap datar
-
-
-def ease_out_quad(t):
-    return 1.0 - (1.0 - t) * (1.0 - t)
 
 
 def tilt_compensated_heading(acc, mag):
@@ -198,7 +184,6 @@ class RecordPage:
         self.ctx = ctx
         self.session = RecordSession()
         self.pipeline = None
-        self.geo = None
         self.heading = HeadingFilter()
 
         self.follow_heading = False
@@ -207,32 +192,34 @@ class RecordPage:
         self.foreground = True
         self.visible = False
         self._dialog_open = False
+        self._starting = False
+
+        self._perm_geo = None   # hanya untuk cek izin; dilepas saat stream dipasang
+        self._geo = None        # satu-satunya Geolocator selama satu sesi record
+        self._stream_attached = False
+        self._last_fix_log = 0.0
+        self._last_fix_at = 0.0
         self._tasks = []
         self._stop_task = None
         self._ticker_task = None
-        self._glide_task = None
         self._center_task = None
-        self._shown_pos = None
-        self._last_raw = 0.0        # posisi terakhir dari sumber mana pun
-        self._last_stream = 0.0     # posisi terakhir khusus dari stream
+        self._glide_task = None
+        self._shown_pos = None  # posisi marker yang sedang tampil
+
+        self._last_raw = 0.0
         self._started_mono = 0.0
-        self._fgs_enabled = True    # foreground service notifikasi
-        self._poll_force_lm = True  # polling lewat LocationManager langsung
-        self._n_stream = 0
-        self._n_poll = 0
-        self._n_net = 0
-        self._n_err = 0
-        self._last_err = ""
+        self._got_first = False
         self.gps_status = ""
+        self._tick_n = 0
+        self._lag_max = 0.0
 
         self.compass = MagCompass()
-        self._mag_sensor = None
         self._acc_sensor = None
+        self._mag_sensor = None
         self._compass_err = False
         self._gps_heading = None
         self._gps_heading_ts = 0.0
         self._last_vis = None
-        self._last_vis_ts = 0.0
 
         self._segment_polys = []
         self.poly_layer = fm.PolylineLayer(polylines=[])
@@ -326,6 +313,7 @@ class RecordPage:
     async def on_enter(self):
         self.visible = True
         if self.session.recording:
+            self._set_compass_enabled(True)
             self._redraw_all()
             self._ensure_ticker()
         else:
@@ -333,6 +321,8 @@ class RecordPage:
 
     async def on_leave(self):
         self.visible = False
+        # Pindah halaman saat merekam: sensor kompas tidak perlu jalan.
+        self._set_compass_enabled(False)
 
     def suspend_ui(self):
         self.foreground = False
@@ -340,7 +330,8 @@ class RecordPage:
 
     def resume_ui(self):
         self.foreground = True
-        self._set_compass_enabled(True)
+        if self.visible:
+            self._set_compass_enabled(True)
         if self.session.recording and self.visible:
             self._redraw_all()
             self._tick()
@@ -368,17 +359,21 @@ class RecordPage:
             page.pop_dialog()
 
         async def start(e):
-            if started["ok"]:
+            if started["ok"] or self._starting:
                 return
-            message.visible = False
-            message.update()
-            ok, err = await self._preflight()
-            if not ok:
-                return warn(err)
-            if not await self._begin():
-                return warn("Gagal menjalankan perekaman.")
-            started["ok"] = True
-            page.pop_dialog()
+            self._starting = True
+            try:
+                message.visible = False
+                message.update()
+                ok, err = await self._preflight()
+                if not ok:
+                    return warn(err)
+                if not await self._begin():
+                    return warn("Gagal menjalankan perekaman.")
+                started["ok"] = True
+                page.pop_dialog()
+            finally:
+                self._starting = False
 
         def dismissed(e):
             self._dialog_open = False
@@ -404,18 +399,27 @@ class RecordPage:
             )
         )
 
+    async def _ensure_perm_geo(self):
+        """Geolocator tanpa stream, hanya untuk cek izin dan status GPS."""
+        if self._perm_geo is None:
+            self._perm_geo = fg.Geolocator()
+        if self._perm_geo not in self.ctx.page.services:
+            self.ctx.page.services.append(self._perm_geo)
+            self.ctx.page.update()
+            await asyncio.sleep(0.5)  # beri waktu service terpasang di sisi Flutter
+        return self._perm_geo
+
     async def _preflight(self):
         if not self.ctx.is_mobile:
             return True, ""
         try:
-            geo = await ensure_geo(self.ctx)
-            print("[record] cek izin...")
+            geo = await self._ensure_perm_geo()
             status = await asyncio.wait_for(geo.get_permission_status(), 5)
             if status in (
                 fg.GeolocatorPermissionStatus.DENIED,
                 fg.GeolocatorPermissionStatus.UNABLE_TO_DETERMINE,
             ):
-                print("[record] minta izin...")
+                # beri waktu cukup supaya user sempat menjawab dialog izin
                 status = await asyncio.wait_for(geo.request_permission(), 30)
             if status == fg.GeolocatorPermissionStatus.DENIED_FOREVER:
                 return False, "Izin lokasi ditolak permanen. Aktifkan lewat Pengaturan aplikasi."
@@ -424,7 +428,6 @@ class RecordPage:
                 fg.GeolocatorPermissionStatus.UNABLE_TO_DETERMINE,
             ):
                 return False, "Izin lokasi diperlukan untuk merekam."
-            print("[record] cek GPS aktif...")
             if not await asyncio.wait_for(geo.is_location_service_enabled(), 5):
                 return False, "GPS mati. Nyalakan lokasi dulu, lalu tekan Start lagi."
         except asyncio.TimeoutError:
@@ -451,20 +454,21 @@ class RecordPage:
         s.started_at = time.time()
         self._started_mono = time.monotonic()
         self._last_raw = 0.0
-        self._last_stream = 0.0
-        self._fgs_enabled = True
-        self._poll_force_lm = True
-        self._n_stream = self._n_poll = self._n_err = self._n_net = 0
-        self._last_err = ""
+        self._last_fix_log = 0.0
+        self._last_fix_at = 0.0
+        self._got_first = False
         self.gps_status = ""
+        self._tick_n = 0
+        self._lag_max = 0.0
         self.centered = False
-        self._shown_pos = None
         self.heading.reset()
         self.compass.reset()
         self._gps_heading = None
         self._last_vis = None
         self._segment_polys = []
         self.poly_layer.polylines = []
+        self._cancel_glide()
+        self._shown_pos = None
         self.human.visible = False
         self.timer.value = "00:00:00"
         self.stats.value = "0.00 km  •  0 kcal"
@@ -475,28 +479,35 @@ class RecordPage:
 
         try:
             if self.ctx.is_mobile:
-                if USE_STREAM:
-                    self._start_stream()
+                self._start_stream()
                 if ENABLE_COMPASS:
                     self._start_compass()
-                self._spawn(self._warm_start)
-                if ENABLE_POLL:
-                    self._spawn(self._poll_gps)
+                self.ctx.page.update()  # satu kali untuk semua service
             else:
                 self._spawn(simulate_walk, self.pipeline, lambda: self.session.recording)
         except Exception as e:
-            print("[record] start stream error:", repr(e))
+            print("[record] start gagal:", repr(e))
+            self._stop_stream()
+            self._stop_compass()
+            self._safe_page_update()
             s.recording = False
             self.stop_row.visible = False
             return False
 
         self._ensure_ticker()
-        self._spawn(self._watchdog)
         self.view.update()
         return True
 
+    def _safe_page_update(self):
+        try:
+            self.ctx.page.update()
+        except Exception:
+            pass
+
     def _spawn(self, handler, *args):
         task = self.ctx.page.run_task(handler, *args)
+        if len(self._tasks) > 32:  # buang task selesai supaya daftar tidak membengkak
+            self._tasks = [t for t in self._tasks if not t.done()]
         self._tasks.append(task)
         return task
 
@@ -504,178 +515,114 @@ class RecordPage:
         if self._ticker_task is None or self._ticker_task.done():
             self._ticker_task = self._spawn(self._ticker)
 
-    # ---------- GPS ----------
+    # ---------- GPS (satu stream, dipasang sekali) ----------
     def _geo_config(self):
         if self.ctx.page.platform == ft.PagePlatform.ANDROID:
-            kwargs = dict(
+            return fg.GeolocatorAndroidConfiguration(
                 accuracy=fg.GeolocatorPositionAccuracy.BEST,
                 distance_filter=0,
                 interval_duration=ft.Duration(milliseconds=GPS_INTERVAL_MS),
-                # LocationManager langsung: fused provider sering lambat di
-                # HP OPPO/ColorOS saat jaringan tidak tervalidasi.
-                force_location_manager=True,
+                foreground_notification_config=fg.ForegroundNotificationConfiguration(
+                    notification_title="JAGJAG sedang merekam",
+                    notification_text="Rute aktivitasmu sedang direkam.",
+                    notification_channel_name="Perekaman rute",
+                    notification_enable_wake_lock=True,
+                    notification_set_ongoing=True,
+                ),
             )
-            if self._fgs_enabled:
-                kwargs["foreground_notification_config"] = (
-                    fg.ForegroundNotificationConfiguration(
-                        notification_title="JAGJAG sedang merekam",
-                        notification_text="Rute aktivitasmu sedang direkam.",
-                        notification_channel_name="Perekaman rute",
-                        notification_enable_wake_lock=True,
-                        notification_set_ongoing=True,
-                    )
-                )
-            try:
-                return fg.GeolocatorAndroidConfiguration(**kwargs)
-            except TypeError:
-                # Versi flet_geolocator lama tanpa force_location_manager
-                kwargs.pop("force_location_manager", None)
-                return fg.GeolocatorAndroidConfiguration(**kwargs)
         return fg.GeolocatorConfiguration(
             accuracy=fg.GeolocatorPositionAccuracy.BEST, distance_filter=0
         )
 
-    def _poll_config(self):
-        """Konfigurasi untuk get_current_position (jalur cadangan)."""
-        if self.ctx.page.platform == ft.PagePlatform.ANDROID:
-            try:
-                return fg.GeolocatorAndroidConfiguration(
-                    accuracy=fg.GeolocatorPositionAccuracy.BEST,
-                    force_location_manager=self._poll_force_lm,
-                )
-            except TypeError:
-                pass
-        return fg.GeolocatorConfiguration(accuracy=fg.GeolocatorPositionAccuracy.BEST)
-
     def _start_stream(self):
-        self._stop_stream()
-        self.geo = fg.Geolocator(
-            configuration=self._geo_config(),
-            on_position_change=self._on_position,
-            on_error=self._on_geo_error,
-        )
-        self.ctx.page.services.append(self.geo)
-        self.ctx.page.update()
-        print("[record] stream GPS dipasang (foreground service:", self._fgs_enabled, ")")
+        """
+        Pasang satu Geolocator untuk satu sesi recording.
+
+        Fungsi ini sengaja idempotent:
+        - tidak membuat Geolocator baru jika sesi sudah memilikinya;
+        - tidak melepas lalu memasang ulang service saat recording berjalan;
+        - service hanya dilepas oleh stop_tracking().
+        """
+        services = self.ctx.page.services
+
+        # Lepas service sementara yang dipakai untuk pemeriksaan izin.
+        if self._perm_geo is not None and self._perm_geo in services:
+            try:
+                services.remove(self._perm_geo)
+            except Exception as e:
+                print("[record] lepas permission geolocator:", repr(e))
+
+        # Buat objek hanya sekali untuk sesi ini.
+        if self._geo is None:
+            self._geo = fg.Geolocator(
+                configuration=self._geo_config(),
+                on_position_change=self._on_position,
+                on_error=self._on_geo_error,
+            )
+
+        # Jangan append dua kali dan jangan restart service yang sudah aktif.
+        if self._geo in services:
+            self._stream_attached = True
+            print("[record] stream GPS sudah aktif; tidak restart")
+            return
+
+        services.append(self._geo)
+        self._stream_attached = True
+        print("[record] stream GPS dipasang untuk sesi recording")
 
     def _stop_stream(self):
-        if self.geo is not None:
-            try:
-                self.ctx.page.services.remove(self.geo)
-                self.ctx.page.update()
-            except Exception as e:
-                print("[record] stop stream error:", repr(e))
-            self.geo = None
+        """Hentikan stream hanya ketika recording benar-benar dihentikan."""
+        geo = self._geo
+        if geo is None:
+            self._stream_attached = False
+            return
 
-    async def _warm_start(self):
-        """Tampilkan posisi terakhir yang diketahui supaya peta tidak kosong
-        selama menunggu fix GPS pertama."""
-        pos = None
+        services = self.ctx.page.services
         try:
-            geo = await ensure_geo(self.ctx)
-            pos = await asyncio.wait_for(geo.get_last_known_position(), LAST_KNOWN_TIMEOUT)
+            if geo in services:
+                services.remove(geo)
+            self._stream_attached = False
+            self._geo = None
+            print("[record] stream GPS dihentikan")
         except Exception as e:
-            print("[record] warm start gagal:", repr(e))
-
-        if pos:
-            lat, lon = pos.latitude, pos.longitude
-        else:
-            # Cadangan: posisi yang dipakai Home untuk cuaca
-            cached = last_known_coords()
-            if not cached:
-                return
-            lat, lon = cached
-
-        if self.session.recording and self.ui_active and not self.session.marker_pos:
-            self._move_marker(lat, lon, animate=False)
-            self.centered = True
-            await self._center(lat, lon)
+            # Pertahankan referensi agar service masih bisa dilepas saat retry.
+            self._stream_attached = geo in services
+            print("[record] stop stream error:", repr(e))
 
     def _on_geo_error(self, e):
-        print("[record] geo error:", repr(getattr(e, "data", e)))
-        self._n_err += 1
-        self._last_err = str(getattr(e, "data", e))[:50]
-        self.gps_status = f"GPS error: {str(getattr(e, 'data', e))[:60]}"
+        msg = str(getattr(e, "data", e))
+        print("[record] geo error:", msg)
+        self.gps_status = f"GPS error: {msg[:60]}"
 
     def _on_position(self, e):
-        if e.position is not None:
-            self._handle_position(e.position, source="stream")
-
-    async def _poll_gps(self):
-        """Jalur cadangan: ambil posisi lewat get_current_position (jalur yang
-        sama dengan Home) selama stream diam."""
-        try:
-            geo = await ensure_geo(self.ctx)
-        except Exception as ex:
-            print("[record] poll: ensure_geo gagal:", repr(ex))
-            return
-        fails = 0
-        while self.session.recording:
-            if time.time() - self._last_stream > POLL_STALE_AFTER:
-                try:
-                    pos = await asyncio.wait_for(
-                        geo.get_current_position(configuration=self._poll_config()),
-                        POLL_TIMEOUT,
-                    )
-                    if pos:
-                        fails = 0
-                        print("[record] poll posisi:", pos.latitude, pos.longitude)
-                        self._handle_position(pos, source="poll")
-                except asyncio.CancelledError:
-                    raise
-                except Exception as ex:
-                    fails += 1
-                    self._n_err += 1
-                    self._last_err = (repr(ex) or "timeout")[:50]
-                    print("[record] poll gagal:", repr(ex))
-                    if fails % 2 == 0:
-                        # ganti metode: LocationManager <-> fused
-                        self._poll_force_lm = not self._poll_force_lm
-                    if ALLOW_NETWORK_FALLBACK:
-                        await self._poll_network(geo)
-            await asyncio.sleep(POLL_INTERVAL)
-
-    async def _poll_network(self, geo):
-        """GPS belum dapat fix: ambil lokasi jaringan (akurasi rendah) supaya
-        peta dan jalur tidak kosong. Tetap lewat filter akurasi pipeline."""
-        try:
-            pos = await asyncio.wait_for(
-                geo.get_current_position(
-                    configuration=fg.GeolocatorConfiguration(
-                        accuracy=fg.GeolocatorPositionAccuracy.LOW
-                    )
-                ),
-                8,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as ex:
-            print("[record] poll jaringan gagal:", repr(ex))
-            return
-        if pos:
-            print("[record] poll jaringan:", pos.latitude, pos.longitude)
-            self._handle_position(pos, source="net")
-
-    def _handle_position(self, pos, source="stream"):
         s = self.session
+        pos = e.position
         if not s.recording or pos is None:
             return
         now = time.time()
         self._last_raw = now
-        if source == "stream":
-            self._last_stream = now
-            self._n_stream += 1
-        elif source == "net":
-            self._n_net += 1
-        else:
-            self._n_poll += 1
-
-        # Pakai jam perangkat: pos.timestamp bisa berzona tidak jelas
-        # sehingga titik terbuang oleh filter waktu di _on_pipeline_data.
-        ts = now
         acc = pos.accuracy or 0.0
-        print(f"[record] posisi ({source}):", pos.latitude, pos.longitude, "acc", acc)
-        remember_coords(pos.latitude, pos.longitude)
+
+        # Diagnostik ringan: membantu membedakan ikon Android berkedip
+        # dengan callback lokasi yang benar-benar terputus.
+        if self._last_fix_at:
+            fix_gap = now - self._last_fix_at
+        else:
+            fix_gap = 0.0
+        self._last_fix_at = now
+
+        if now - self._last_fix_log >= GPS_HEARTBEAT_LOG:
+            self._last_fix_log = now
+            print(
+                f"[GPS] callback aktif | acc={acc:.1f}m "
+                f"| jeda_fix={fix_gap:.1f}s "
+                f"| stream_attached={self._stream_attached}"
+            )
+
+        if not self._got_first:
+            self._got_first = True
+            print("[record] fix pertama:", pos.latitude, pos.longitude, "acc", acc)
+
         self.heading.update(pos.heading, pos.speed)
         speed = pos.speed or 0.0
         hd = pos.heading
@@ -684,22 +631,22 @@ class RecordPage:
             self._gps_heading = (fh if fh is not None else hd) % 360
             self._gps_heading_ts = now
 
-        # Pratinjau: tampilkan posisi mentah sebelum lolos filter pipeline
+        # Pratinjau: tampilkan posisi mentah sampai ada titik yang lolos filter
         if self.ui_active and not s.marker_pos and acc <= PREVIEW_MAX_ACCURACY:
-            self._move_marker(pos.latitude, pos.longitude, animate=False)
-            if not self.centered:
-                self.centered = True
-                self._cancel_center()
-                self._center_task = self._spawn(self._center, pos.latitude, pos.longitude)
+            self._move_marker(pos.latitude, pos.longitude)
+            self._follow_camera(pos.latitude, pos.longitude)
 
-        ok = self.pipeline.feed(pos.latitude, pos.longitude, acc, ts)
+        try:
+            # Pakai jam perangkat: pos.timestamp bisa berzona tidak jelas
+            ok = self.pipeline.feed(pos.latitude, pos.longitude, acc, now)
+        except Exception as ex:
+            print("[record] pipeline error:", repr(ex))
+            return
         if ok:
-            label = "Lokasi jaringan" if source == "net" else "GPS aktif"
-            self.gps_status = f"{label} (±{acc:.0f} m)"
+            self.gps_status = f"GPS aktif (±{acc:.0f} m)"
+            self._track_marker()
         else:
             self.gps_status = f"Sinyal lemah (±{acc:.0f} m), coba di tempat terbuka"
-
-        self._refresh_compass_ui()
 
     def _on_pipeline_data(self, data):
         s = self.session
@@ -716,6 +663,8 @@ class RecordPage:
         new_segment = s.add_point(
             lat, lon, data.get("seg", 0), ts or time.time(), self._weight()
         )
+        # Kirim posisi terbaru ke Home (dipakai untuk cuaca)
+        location_store.set_coords(lat, lon)
         if self.ui_active:
             self._draw_point(lat, lon, new_segment)
             self._after_point(lat, lon)
@@ -747,18 +696,10 @@ class RecordPage:
         ]
         self.poly_layer.polylines = self._segment_polys
         if self.session.marker_pos:
-            self._move_marker(*self.session.marker_pos, animate=False)
+            self._move_marker(*self.session.marker_pos)
         self.view.update()
 
-    # ---------- Marker & animasi ----------
-    def _cancel_glide(self):
-        if self._glide_task is not None and not self._glide_task.done():
-            try:
-                self._glide_task.cancel()
-            except Exception:
-                pass
-        self._glide_task = None
-
+    # ---------- Marker ----------
     def _cancel_center(self):
         if self._center_task is not None and not self._center_task.done():
             try:
@@ -767,53 +708,110 @@ class RecordPage:
                 pass
         self._center_task = None
 
-    def _move_marker(self, lat, lon, animate=True):
-        self.human.visible = True
+    def _cancel_glide(self):
+        t = self._glide_task
+        if t is not None and not t.done():
+            try:
+                t.cancel()
+            except Exception:
+                pass
+        self._glide_task = None
+
+    def _move_marker(self, lat, lon):
+        """Pindahkan marker langsung (tanpa animasi)."""
         self._cancel_glide()
-
-        if ENABLE_GLIDE and animate and self._shown_pos is not None:
-            self._glide_task = self._spawn(self._glide, self._shown_pos, (lat, lon))
-            return
-
         self._shown_pos = (lat, lon)
+        self.human.visible = True
         self.human.coordinates = fm.MapLatitudeLongitude(lat, lon)
         self._apply_heading_visuals(update=False)
         self.marker_layer.update()
 
+    def _track_marker(self):
+        """Marker mengikuti posisi hasil filter (Kalman) tiap fix GPS,
+        bukan hanya saat titik jalur tersimpan."""
+        p = self.pipeline
+        if p is None or p.lat is None or p.lon is None or not self.session.marker_pos:
+            return
+        self._glide_to(p.lat, p.lon)
+        self._follow_camera(p.lat, p.lon)
+
+    def _glide_to(self, lat, lon):
+        if not self.ui_active:
+            return
+        start = self._shown_pos
+        if start is None:
+            self._move_marker(lat, lon)
+            return
+        d = distance_m(start[0], start[1], lat, lon)
+        if d < MARKER_MIN_MOVE_M:
+            return
+        if (
+            not ENABLE_GLIDE
+            or d > GLIDE_MAX_M
+            or self._lag_max > GLIDE_LAG_LIMIT
+        ):
+            self._move_marker(lat, lon)
+            return
+        self._cancel_glide()
+        self.human.visible = True
+        self._apply_heading_visuals(update=False)
+        self._glide_task = self._spawn(self._glide, start, (lat, lon))
+
     async def _glide(self, start, end):
+        """Interpolasi linear berbasis waktu: tetap mulus walau loop sempat telat."""
         (la0, lo0), (la1, lo1) = start, end
-        step_delay = GLIDE_SECONDS / GLIDE_STEPS
+        delay = 1.0 / GLIDE_FPS
+        t0 = time.monotonic()
         try:
-            for i in range(1, GLIDE_STEPS + 1):
-                t = ease_out_quad(i / GLIDE_STEPS)
-                lat = la0 + (la1 - la0) * t
-                lon = lo0 + (lo1 - lo0) * t
+            while True:
+                f = min(1.0, (time.monotonic() - t0) / GLIDE_SECONDS)
+                lat = la0 + (la1 - la0) * f
+                lon = lo0 + (lo1 - lo0) * f
                 self._shown_pos = (lat, lon)
                 self.human.coordinates = fm.MapLatitudeLongitude(lat, lon)
-                if i == GLIDE_STEPS:
-                    self._apply_heading_visuals(update=False)
                 self.marker_layer.update()
-                if i < GLIDE_STEPS:
-                    await asyncio.sleep(step_delay)
-        finally:
-            self._glide_task = None
+                if f >= 1.0:
+                    break
+                await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print("[record] glide error:", repr(e))
+
+    def _follow_camera(self, lat, lon):
+        if not self.ui_active:
+            return
+        if self.centered and not self.follow_heading:
+            return
+        first = not self.centered
+        self.centered = True
+        self._cancel_center()
+        ms = 300 if first else int(GLIDE_SECONDS * 1000)
+        self._center_task = self._spawn(self._center, lat, lon, ms)
 
     def _after_point(self, lat, lon):
-        self._move_marker(lat, lon, animate=True)
-        if not self.centered or self.follow_heading:
-            self.centered = True
-            self._cancel_center()
-            self._center_task = self._spawn(self._center, lat, lon)
+        # Di perangkat, marker mengikuti posisi hasil filter lewat _track_marker().
+        # Simulator desktop memanggil pipeline langsung, jadi gerakkan di sini.
+        if not self.ctx.is_mobile:
+            self._glide_to(lat, lon)
+            self._follow_camera(lat, lon)
 
-    async def _center(self, lat, lon):
+    async def _center(self, lat, lon, ms=300):
         h = self._heading_value()
         rotation = -h if (self.follow_heading and h is not None) else None
+        kwargs = dict(
+            destination=fm.MapLatitudeLongitude(lat, lon),
+            rotation=rotation,
+            animation_duration=ft.Duration(milliseconds=ms),
+        )
         try:
-            await self.map.move_to(
-                destination=fm.MapLatitudeLongitude(lat, lon),
-                rotation=rotation,
-                animation_duration=ft.Duration(milliseconds=int(GLIDE_SECONDS * 1000)),
-            )
+            try:
+                # kurva linear supaya kamera sejalan dengan marker
+                await self.map.move_to(
+                    animation_curve=ft.AnimationCurve.LINEAR, **kwargs
+                )
+            except (TypeError, AttributeError):
+                await self.map.move_to(**kwargs)
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -834,22 +832,25 @@ class RecordPage:
         return self.heading.value()
 
     def _start_compass(self):
+        """Pasang sensor (tanpa page.update; dipanggil sekali oleh _begin)."""
         self._stop_compass()
         self.compass.reset()
         self._compass_err = False
         try:
-            interval = ft.Duration(milliseconds=COMPASS_INTERVAL_MS)
             self._acc_sensor = ft.Accelerometer(
-                enabled=True, interval=interval,
-                on_reading=self._on_acc, on_error=self._on_compass_error,
+                enabled=True,
+                interval=ft.Duration(milliseconds=ACC_INTERVAL_MS),
+                on_reading=self._on_acc,
+                on_error=self._on_compass_error,
             )
             self._mag_sensor = ft.Magnetometer(
-                enabled=True, interval=interval,
-                on_reading=self._on_mag, on_error=self._on_compass_error,
+                enabled=True,
+                interval=ft.Duration(milliseconds=MAG_INTERVAL_MS),
+                on_reading=self._on_mag,
+                on_error=self._on_compass_error,
             )
             self.ctx.page.services.append(self._acc_sensor)
             self.ctx.page.services.append(self._mag_sensor)
-            self.ctx.page.update()
         except Exception as e:
             print("[record] sensor kompas gagal dibuat:", repr(e))
             self._acc_sensor = self._mag_sensor = None
@@ -863,42 +864,30 @@ class RecordPage:
                 except Exception as e:
                     print("[record] stop sensor kompas error:", repr(e))
                 setattr(self, name, None)
-        try:
-            self.ctx.page.update()
-        except Exception:
-            pass
 
     def _set_compass_enabled(self, enabled):
         if not self.session.recording:
             return
         for sensor in (self._acc_sensor, self._mag_sensor):
-            if sensor is not None:
+            if sensor is not None and sensor.enabled != enabled:
                 try:
                     sensor.enabled = enabled
                     sensor.update()
                 except Exception:
                     pass
 
+    # Callback sensor hanya mengisi filter; tidak menyentuh UI.
     def _on_acc(self, e):
         self.compass.feed_acc(e.x, e.y, e.z)
 
     def _on_mag(self, e):
-        if not self.session.recording:
-            return
-        self.compass.feed_mag(e.x, e.y, e.z)
-        self._refresh_compass_ui()
+        if self.session.recording:
+            self.compass.feed_mag(e.x, e.y, e.z)
 
     def _on_compass_error(self, e):
         if not self._compass_err:
             self._compass_err = True
             print("[record] sensor kompas error:", getattr(e, "message", e))
-
-    def _refresh_compass_ui(self):
-        if not self.ui_active:
-            return
-        if time.monotonic() - self._last_vis_ts < COMPASS_UI_MIN_INTERVAL:
-            return
-        self._apply_heading_visuals(update=True)
 
     def _apply_heading_visuals(self, update=True):
         h = self._heading_value() or 0.0
@@ -907,7 +896,6 @@ class RecordPage:
             if abs((h - last[0] + 180) % 360 - 180) < COMPASS_UI_MIN_DELTA:
                 return
         self._last_vis = (h, self.follow_heading)
-        self._last_vis_ts = time.monotonic()
 
         self.compass_icon.rotate = ft.Rotate(angle=-math.radians(h))
         self.human.rotate = self.follow_heading
@@ -934,14 +922,22 @@ class RecordPage:
             except Exception:
                 pass
 
-    # ---------- Ticker & watchdog ----------
+    # ---------- Ticker (satu loop untuk semua UI berkala) ----------
     async def _ticker(self):
+        last = time.monotonic()
         while self.session.recording:
             try:
                 self._tick()
             except Exception as e:
                 print("[record] tick error:", repr(e))
-            await asyncio.sleep(1)
+            await asyncio.sleep(TICK_SECONDS)
+            # Ukur keterlambatan loop Python: besar = Python/sensor kewalahan
+            now = time.monotonic()
+            lag = max(0.0, now - last - TICK_SECONDS)
+            last = now
+            self._lag_max = max(lag, self._lag_max * 0.95)
+            if lag > 0.5:
+                print(f"[record] loop lag {lag:.2f}s")
 
     @staticmethod
     def _set_text(ctrl, value):
@@ -953,70 +949,35 @@ class RecordPage:
         s = self.session
         if not self.ui_active:
             return
+        now = time.time()
 
-        self._set_text(self.timer, fmt_clock(s.active_seconds(time.time()), s.paused))
+        self._set_text(self.timer, fmt_clock(s.active_seconds(now), s.paused))
         self._set_text(
             self.stats, f"{fmt_distance(s.distance_m)}  •  {s.calories:.0f} kcal"
         )
 
         if s.marker_pos:
             pos = f"{s.marker_pos[0]:.5f}, {s.marker_pos[1]:.5f}"
-        else:
+        elif self._last_raw:
             pos = self.gps_status or "Menunggu GPS..."
-        direction = HeadingFilter.label(self._heading_value())
+        else:
+            waited = int(time.monotonic() - self._started_mono)
+            pos = f"Mencari sinyal GPS ({waited} dtk)..."
         lines = [pos]
+        direction = HeadingFilter.label(self._heading_value())
         if direction:
             lines.append(direction)
-        if s.marker_pos and self.gps_status:
+        if self._last_raw and now - self._last_raw > GPS_LOST_AFTER:
+            lines.append("Sinyal GPS hilang, menunggu...")
+        elif s.marker_pos and self.gps_status:
             lines.append(self.gps_status)
         if SHOW_DEBUG:
-            lines.append(
-                f"{'STREAM' if USE_STREAM else 'POLL'} "
-                f"S:{self._n_stream} P:{self._n_poll} N:{self._n_net} E:{self._n_err}"
-            )
-            if self._last_err:
-                lines.append(self._last_err)
+            lines.append(f"lag {self._lag_max:.2f}s")
         self._set_text(self.status, "\n".join(lines))
 
-        if ENABLE_COMPASS:
+        self._tick_n += 1
+        if self._tick_n % HEADING_UI_EVERY == 0:
             self._apply_heading_visuals(update=True)
-
-    async def _watchdog(self):
-        while self.session.recording:
-            await asyncio.sleep(5)
-            if not self.session.recording or not self.ctx.is_mobile:
-                continue
-
-            waited = time.monotonic() - self._started_mono
-
-            # Stream belum pernah hidup: kemungkinan foreground service diblokir
-            # (sering di ColorOS). Pasang ulang tanpa notifikasi; polling tetap jalan.
-            if (
-                USE_STREAM
-                and not self._last_stream
-                and self._fgs_enabled
-                and waited > STREAM_FALLBACK_S
-            ):
-                print("[record] stream diam, coba ulang tanpa foreground service")
-                self._fgs_enabled = False
-                try:
-                    self._start_stream()
-                except Exception as e:
-                    print("[record] restart stream gagal:", repr(e))
-
-            if not self._last_raw:
-                self.gps_status = (
-                    f"Mencari sinyal GPS ({int(waited)} dtk). Coba di tempat terbuka."
-                )
-                continue
-
-            if USE_STREAM and time.time() - self._last_raw > WATCHDOG_STALE:
-                self.gps_status = "Sinyal hilang, mendaftar ulang GPS..."
-                try:
-                    self._start_stream()
-                except Exception as e:
-                    print("[record] restart stream gagal:", repr(e))
-                self._last_raw = time.time()
 
     # ---------- Stop ----------
     async def _on_stop_pressed(self, e):
@@ -1055,8 +1016,11 @@ class RecordPage:
     async def stop_tracking(self):
         s = self.session
         self._set_armed(False)
+
+        # Matikan GPS dan sensor sekaligus, satu kali update
         self._stop_stream()
         self._stop_compass()
+        self._safe_page_update()
 
         if self.pipeline:
             self.pipeline.flush()
@@ -1069,8 +1033,9 @@ class RecordPage:
         except Exception as e:
             print("[record] simpan riwayat error:", repr(e))
 
-        self._cancel_glide()
         self._cancel_center()
+        self._cancel_glide()
+        self._shown_pos = None
         for t in self._tasks:
             try:
                 t.cancel()
@@ -1078,7 +1043,6 @@ class RecordPage:
                 pass
         self._tasks.clear()
         self._ticker_task = None
-        self._shown_pos = None
 
         if self.follow_heading:
             self.follow_heading = False
