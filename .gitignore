@@ -5,3 +5,5 @@ build/
 data/track.jsonl
 data/crash.log
 data/weather_cache.json
+platform-tools/
+bin/

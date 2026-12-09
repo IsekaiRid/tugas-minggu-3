@@ -15,41 +15,71 @@ from content.page.Kamala.page import KamalaMascotDialog
 from content.service.profile_manager import Profiles
 from content.service.weather_manager import WeatherManager
 
-GPS_TIMEOUT = 12       # detik; dulu 20
+GPS_TIMEOUT = 12        # detik; posisi baru untuk cuaca
 LAST_KNOWN_TIMEOUT = 3  # detik
-MIN_REFRESH = 600  # detik; lewati fetch otomatis jika data masih baru
+MIN_REFRESH = 600       # detik; lewati fetch otomatis jika data masih baru
 _session_geo = {"coords": None, "tried": False, "lock": None}
+_geo_setup = {"lock": None}
 
 # Dicek sekali saja, bukan di setiap fetch
 _FETCH_PARAMS = inspect.signature(WeatherManager.fetch).parameters
 _FETCH_HAS_COORDS = "lat" in _FETCH_PARAMS and "lon" in _FETCH_PARAMS
 
 
+# ---------------- helper GPS (dipakai juga oleh halaman Record) ----------------
+
 async def ensure_geo(ctx):
     """Pastikan Geolocator terdaftar di page.services sebelum dipakai.
 
     Tanpa ini, semua `await geo...` bisa menggantung tanpa error.
+    Dilindungi lock supaya pemanggilan bersamaan (mis. preflight + warm start
+    di halaman Record) tidak memakai geolocator yang belum siap.
     """
-    geo = getattr(ctx, "geolocator", None)
-    if geo is None:
-        geo = getattr(ctx, "_geo_ready", None)
-    if geo is None:
-        geo = fg.Geolocator()
-        try:
-            ctx.geolocator = geo
-        except Exception:
-            ctx._geo_ready = geo
-    if geo not in ctx.page.services:
-        ctx.page.services.append(geo)
-        ctx.page.update()
-        await asyncio.sleep(0.5)  # beri waktu service terpasang di sisi Flutter
-    return geo
+    if _geo_setup["lock"] is None:
+        _geo_setup["lock"] = asyncio.Lock()
+    async with _geo_setup["lock"]:
+        geo = getattr(ctx, "geolocator", None)
+        if geo is None:
+            geo = getattr(ctx, "_geo_ready", None)
+        if geo is None:
+            geo = fg.Geolocator()
+            try:
+                ctx.geolocator = geo
+            except Exception:
+                ctx._geo_ready = geo
+        if geo not in ctx.page.services:
+            ctx.page.services.append(geo)
+            ctx.page.update()
+            await asyncio.sleep(0.5)  # beri waktu service terpasang di sisi Flutter
+        return geo
+
+
+def remember_coords(lat, lon):
+    """Simpan posisi terakhir yang valid supaya halaman lain bisa memakainya."""
+    _session_geo["coords"] = (lat, lon)
+
+
+def last_known_coords():
+    return _session_geo["coords"]
+
+
+def _android_config(accuracy, force_lm=False):
+    """Konfigurasi Android untuk get_current_position."""
+    try:
+        return fg.GeolocatorAndroidConfiguration(
+            accuracy=accuracy,
+            force_location_manager=force_lm,
+        )
+    except TypeError:
+        # Versi flet_geolocator lama tanpa force_location_manager
+        return fg.GeolocatorConfiguration(accuracy=accuracy)
 
 
 async def _read_gps(ctx):
     """Baca posisi GPS satu kali. Hasil: (lat, lon) atau None.
 
-    Urutan: posisi terakhir (hampir instan) -> posisi baru (akurasi LOW).
+    Urutan: posisi terakhir (hampir instan) -> posisi baru (akurasi LOW)
+    -> posisi baru lewat LocationManager langsung (untuk HP yang fused-nya lambat).
     """
     geo = await ensure_geo(ctx)
     print("[gps] geolocator siap")
@@ -85,20 +115,28 @@ async def _read_gps(ctx):
         print("[gps] posisi terakhir gagal:", repr(e))
 
     # 2) Tidak ada cache: minta posisi baru (cuaca tidak butuh akurasi tinggi)
-    print("[gps] ambil posisi baru...")
-    try:
-        pos = await asyncio.wait_for(
-            geo.get_current_position(
-                configuration=fg.GeolocatorConfiguration(
-                    accuracy=fg.GeolocatorPositionAccuracy.LOW
-                )
-            ),
-            GPS_TIMEOUT,
+    attempts = [
+        ("fused", fg.GeolocatorConfiguration(accuracy=fg.GeolocatorPositionAccuracy.LOW)),
+    ]
+    if ctx.page.platform == ft.PagePlatform.ANDROID:
+        attempts.append(
+            ("location_manager",
+             _android_config(fg.GeolocatorPositionAccuracy.LOW, force_lm=True))
         )
-        return (pos.latitude, pos.longitude) if pos else None
-    except asyncio.TimeoutError:
-        print("[gps] timeout")
-        return None
+
+    for name, cfg in attempts:
+        print(f"[gps] ambil posisi baru ({name})...")
+        try:
+            pos = await asyncio.wait_for(
+                geo.get_current_position(configuration=cfg), GPS_TIMEOUT
+            )
+            if pos:
+                return (pos.latitude, pos.longitude)
+        except asyncio.TimeoutError:
+            print(f"[gps] timeout ({name})")
+        except Exception as e:
+            print(f"[gps] gagal ({name}):", repr(e))
+    return None
 
 
 async def get_session_location(ctx, retry=False):
@@ -142,6 +180,8 @@ async def fetch_weather(force, coords):
             logging.warning("WeatherManager.fetch belum menerima parameter lat/lon")
     return await WeatherManager.fetch(**kwargs)
 
+
+# ---------------- UI helper ----------------
 
 def _num(value, suffix=""):
     try:

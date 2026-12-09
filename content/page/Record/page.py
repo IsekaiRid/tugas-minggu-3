@@ -7,7 +7,11 @@ import flet_geolocator as fg
 import flet_map as fm
 
 from content._components.ui import BG, ERROR, MUTED, ORANGE, SURFACE, button, txt
-from content.page.Home.page import ensure_geo  # sesuaikan path dengan lokasi home.py
+from content.page.Home.page import (  # sesuaikan path dengan lokasi home.py
+    ensure_geo,
+    last_known_coords,
+    remember_coords,
+)
 from content.page.Map.page import DEFAULT_CENTER, make_tile_layer
 from content.service.heading import HeadingFilter
 from content.service.history_manager import HistoryManager
@@ -23,6 +27,12 @@ STOP_CONFIRM_SECONDS = 3
 WATCHDOG_STALE = 30.0
 GPS_INTERVAL_MS = 1500
 
+# ---------- Cadangan GPS ----------
+POLL_INTERVAL = 2.0        # detik antar percobaan polling
+POLL_STALE_AFTER = 4.0     # polling aktif jika stream diam selama ini
+POLL_TIMEOUT = 10          # detik per get_current_position
+STREAM_FALLBACK_S = 15.0   # stream belum pernah hidup -> coba tanpa foreground service
+
 # Pratinjau posisi mentah / warm start
 PREVIEW_MAX_ACCURACY = 150.0   # meter; posisi mentah lebih buruk dari ini tidak ditampilkan
 LAST_KNOWN_TIMEOUT = 3         # detik
@@ -36,7 +46,7 @@ GLIDE_STEPS = 4
 GLIDE_SECONDS = 0.35
 
 # ---------- Kompas ----------
-COMPASS_INTERVAL_MS = 150       # interval sensor
+COMPASS_INTERVAL_MS = 250       # interval sensor (dulu 150, dikurangi supaya tidak membebani)
 COMPASS_UI_MIN_INTERVAL = 0.15  # detik, batas update ikon kompas
 COMPASS_UI_MIN_DELTA = 2.0      # derajat, perubahan minimal agar ikon diupdate
 GPS_HEADING_MIN_SPEED = 1.0     # m/s, di bawah ini arah GPS tidak dipercaya
@@ -193,8 +203,11 @@ class RecordPage:
         self._glide_task = None
         self._center_task = None
         self._shown_pos = None
-        self._last_raw = 0.0
+        self._last_raw = 0.0        # posisi terakhir dari sumber mana pun
+        self._last_stream = 0.0     # posisi terakhir khusus dari stream
         self._started_mono = 0.0
+        self._fgs_enabled = True    # foreground service notifikasi
+        self._poll_force_lm = True  # polling lewat LocationManager langsung
         self.gps_status = ""
 
         self.compass = MagCompass()
@@ -423,6 +436,9 @@ class RecordPage:
         s.started_at = time.time()
         self._started_mono = time.monotonic()
         self._last_raw = 0.0
+        self._last_stream = 0.0
+        self._fgs_enabled = True
+        self._poll_force_lm = True
         self.gps_status = ""
         self.centered = False
         self._shown_pos = None
@@ -445,6 +461,7 @@ class RecordPage:
                 self._start_stream()
                 self._start_compass()
                 self._spawn(self._warm_start)
+                self._spawn(self._poll_gps)
             else:
                 self._spawn(simulate_walk, self.pipeline, lambda: self.session.recording)
         except Exception as e:
@@ -470,23 +487,45 @@ class RecordPage:
     # ---------- GPS ----------
     def _geo_config(self):
         if self.ctx.page.platform == ft.PagePlatform.ANDROID:
-            return fg.GeolocatorAndroidConfiguration(
+            kwargs = dict(
                 accuracy=fg.GeolocatorPositionAccuracy.BEST,
                 distance_filter=0,
                 interval_duration=ft.Duration(milliseconds=GPS_INTERVAL_MS),
-                # Kalau fused provider lambat di HP tertentu, coba tambahkan:
-                # force_location_manager=True,
-                foreground_notification_config=fg.ForegroundNotificationConfiguration(
-                    notification_title="JAGJAG sedang merekam",
-                    notification_text="Rute aktivitasmu sedang direkam.",
-                    notification_channel_name="Perekaman rute",
-                    notification_enable_wake_lock=True,
-                    notification_set_ongoing=True,
-                ),
+                # LocationManager langsung: fused provider sering lambat di
+                # HP OPPO/ColorOS saat jaringan tidak tervalidasi.
+                force_location_manager=True,
             )
+            if self._fgs_enabled:
+                kwargs["foreground_notification_config"] = (
+                    fg.ForegroundNotificationConfiguration(
+                        notification_title="JAGJAG sedang merekam",
+                        notification_text="Rute aktivitasmu sedang direkam.",
+                        notification_channel_name="Perekaman rute",
+                        notification_enable_wake_lock=True,
+                        notification_set_ongoing=True,
+                    )
+                )
+            try:
+                return fg.GeolocatorAndroidConfiguration(**kwargs)
+            except TypeError:
+                # Versi flet_geolocator lama tanpa force_location_manager
+                kwargs.pop("force_location_manager", None)
+                return fg.GeolocatorAndroidConfiguration(**kwargs)
         return fg.GeolocatorConfiguration(
             accuracy=fg.GeolocatorPositionAccuracy.BEST, distance_filter=0
         )
+
+    def _poll_config(self):
+        """Konfigurasi untuk get_current_position (jalur cadangan)."""
+        if self.ctx.page.platform == ft.PagePlatform.ANDROID:
+            try:
+                return fg.GeolocatorAndroidConfiguration(
+                    accuracy=fg.GeolocatorPositionAccuracy.BEST,
+                    force_location_manager=self._poll_force_lm,
+                )
+            except TypeError:
+                pass
+        return fg.GeolocatorConfiguration(accuracy=fg.GeolocatorPositionAccuracy.BEST)
 
     def _start_stream(self):
         self._stop_stream()
@@ -497,7 +536,7 @@ class RecordPage:
         )
         self.ctx.page.services.append(self.geo)
         self.ctx.page.update()
-        print("[record] stream GPS dipasang")
+        print("[record] stream GPS dipasang (foreground service:", self._fgs_enabled, ")")
 
     def _stop_stream(self):
         if self.geo is not None:
@@ -511,39 +550,80 @@ class RecordPage:
     async def _warm_start(self):
         """Tampilkan posisi terakhir yang diketahui supaya peta tidak kosong
         selama menunggu fix GPS pertama."""
+        pos = None
         try:
             geo = await ensure_geo(self.ctx)
             pos = await asyncio.wait_for(geo.get_last_known_position(), LAST_KNOWN_TIMEOUT)
         except Exception as e:
             print("[record] warm start gagal:", repr(e))
-            return
-        if (
-            pos
-            and self.session.recording
-            and self.ui_active
-            and not self.session.marker_pos
-        ):
-            self._move_marker(pos.latitude, pos.longitude, animate=False)
+
+        if pos:
+            lat, lon = pos.latitude, pos.longitude
+        else:
+            # Cadangan: posisi yang dipakai Home untuk cuaca
+            cached = last_known_coords()
+            if not cached:
+                return
+            lat, lon = cached
+
+        if self.session.recording and self.ui_active and not self.session.marker_pos:
+            self._move_marker(lat, lon, animate=False)
             self.centered = True
-            await self._center(pos.latitude, pos.longitude)
+            await self._center(lat, lon)
 
     def _on_geo_error(self, e):
         print("[record] geo error:", repr(getattr(e, "data", e)))
         self.gps_status = f"GPS error: {str(getattr(e, 'data', e))[:60]}"
 
     def _on_position(self, e):
+        if e.position is not None:
+            self._handle_position(e.position, source="stream")
+
+    async def _poll_gps(self):
+        """Jalur cadangan: ambil posisi lewat get_current_position (jalur yang
+        sama dengan Home) selama stream diam."""
+        try:
+            geo = await ensure_geo(self.ctx)
+        except Exception as ex:
+            print("[record] poll: ensure_geo gagal:", repr(ex))
+            return
+        fails = 0
+        while self.session.recording:
+            if time.time() - self._last_stream > POLL_STALE_AFTER:
+                try:
+                    pos = await asyncio.wait_for(
+                        geo.get_current_position(configuration=self._poll_config()),
+                        POLL_TIMEOUT,
+                    )
+                    if pos:
+                        fails = 0
+                        print("[record] poll posisi:", pos.latitude, pos.longitude)
+                        self._handle_position(pos, source="poll")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as ex:
+                    fails += 1
+                    print("[record] poll gagal:", repr(ex))
+                    if fails % 2 == 0:
+                        # ganti metode: LocationManager <-> fused
+                        self._poll_force_lm = not self._poll_force_lm
+            await asyncio.sleep(POLL_INTERVAL)
+
+    def _handle_position(self, pos, source="stream"):
         s = self.session
-        pos = e.position
         if not s.recording or pos is None:
             return
         now = time.time()
         self._last_raw = now
+        if source == "stream":
+            self._last_stream = now
 
         # Pakai jam perangkat: pos.timestamp bisa berzona tidak jelas
         # sehingga titik terbuang oleh filter waktu di _on_pipeline_data.
         ts = now
         acc = pos.accuracy or 0.0
-        print("[record] posisi:", pos.latitude, pos.longitude, "acc", acc)
+        print(f"[record] posisi ({source}):", pos.latitude, pos.longitude, "acc", acc)
+        remember_coords(pos.latitude, pos.longitude)
         self.heading.update(pos.heading, pos.speed)
         speed = pos.speed or 0.0
         hd = pos.heading
@@ -845,14 +925,29 @@ class RecordPage:
             await asyncio.sleep(5)
             if not self.session.recording or not self.ctx.is_mobile:
                 continue
+
+            waited = time.monotonic() - self._started_mono
+
+            # Stream belum pernah hidup: kemungkinan foreground service diblokir
+            # (sering di ColorOS). Pasang ulang tanpa notifikasi; polling tetap jalan.
+            if (
+                not self._last_stream
+                and self._fgs_enabled
+                and waited > STREAM_FALLBACK_S
+            ):
+                print("[record] stream diam, coba ulang tanpa foreground service")
+                self._fgs_enabled = False
+                try:
+                    self._start_stream()
+                except Exception as e:
+                    print("[record] restart stream gagal:", repr(e))
+
             if not self._last_raw:
-                # Belum pernah dapat fix: mendaftar ulang stream tidak membantu,
-                # cukup beri info ke pengguna.
-                waited = time.monotonic() - self._started_mono
                 self.gps_status = (
                     f"Mencari sinyal GPS ({int(waited)} dtk). Coba di tempat terbuka."
                 )
                 continue
+
             if time.time() - self._last_raw > WATCHDOG_STALE:
                 self.gps_status = "Sinyal hilang, mendaftar ulang GPS..."
                 try:
