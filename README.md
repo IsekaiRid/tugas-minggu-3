@@ -1,8 +1,8 @@
 # 🏃 JAGJAG – Health & Fitness Tracker
 
-**Flet Edition | Version 1.0.0**
+**Flet Edition | Release 1.4 RC1**
 
-JAGJAG merupakan aplikasi *Health & Fitness Tracker* berbasis Python dan Flet yang dirancang untuk membantu pengguna memantau aktivitas fisik, merekam perjalanan menggunakan GPS, mengelola informasi kesehatan, serta membangun kebiasaan hidup sehat.
+JAGJAG merupakan aplikasi *Health & Fitness Tracker* berbasis Python dan Flet yang dirancang untuk membantu pengguna memantau aktivitas fisik, merekam perjalanan menggunakan GPS, mengelola informasi kesehatan, menggunakan pendamping Kamala, serta membangun kebiasaan hidup sehat.
 
 ---
 
@@ -10,7 +10,7 @@ JAGJAG merupakan aplikasi *Health & Fitness Tracker* berbasis Python dan Flet ya
 
 JAGJAG adalah aplikasi lintas platform yang mendukung Android dan Desktop dengan menggunakan **Python dan Flet 1.1.4** sebagai teknologi utama.
 
-Aplikasi ini menyediakan berbagai fitur, mulai dari perekaman aktivitas berjalan secara real-time, visualisasi rute perjalanan melalui peta interaktif, informasi cuaca dari BMKG, pengelolaan profil kesehatan, hingga pengingat jadwal makan.
+Aplikasi ini menyediakan berbagai fitur, mulai dari perekaman aktivitas berjalan secara real-time, visualisasi rute perjalanan melalui peta interaktif, informasi cuaca berdasarkan koordinat melalui Open-Meteo sebagai referensi sebelum melakukan aktivitas di luar ruangan, pengelolaan profil kesehatan, pengingat jadwal makan, hingga pendamping Kamala.
 
 Proyek ini merupakan pengembangan lanjutan dari versi sebelumnya yang menggunakan Kivy/KivyMD. Migrasi ke Flet dilakukan untuk menghadirkan pendekatan antarmuka berbasis Flutter dengan pengalaman penggunaan yang lebih modern dan responsif.
 
@@ -23,8 +23,8 @@ Proyek ini merupakan pengembangan lanjutan dari versi sebelumnya yang menggunaka
 | Platform | Android & Desktop |
 | Bahasa Pemrograman | Python |
 | Framework | Flet 1.1.4 |
-| Versi | 1.0.0 |
-| Status | Development |
+| Versi | 1.4 RC1 |
+| Status | Release Candidate |
 
 ---
 
@@ -70,10 +70,11 @@ Proyek ini merupakan pengembangan lanjutan dari versi sebelumnya yang menggunaka
 - Mode tampilan North-up dan Heading-up.
 
 ### 3. Weather Information
-- Informasi kondisi cuaca dari BMKG.
-- Menampilkan prakiraan cuaca.
-- Pengambilan data secara asynchronous.
-- Penyimpanan cache untuk membantu penggunaan ketika koneksi internet terputus.
+- Informasi kondisi cuaca melalui Open-Meteo.
+
+| Open-Meteo API | Pengambilan data cuaca berdasarkan latitude dan longitude |
+
+- Menampilkan informasi cuaca berdasarkan lokasi pengguna.
 
 ### 4. Health Profile
 - Pengelolaan nama pengguna.
@@ -128,40 +129,35 @@ JAGJAG/
 │
 ├── assets/
 │   ├── fonts/
-│   ├── icons/
+│   ├── icon/
+│   │   └── (aset ikon)
+│   ├── kamala/
+│   │   └── (aset maskot Kamala)
 │   ├── icon.png
 │   └── splash.png
 │
 ├── data/
-│   └── (Penyimpanan data Desktop)
+│   ├── profiles.json
+│   ├── schedules.json
+│   ├── history.json
+│   └── weather_cache.json
 │
 └── content/
     │
     ├── _components/
-    │   └── (Komponen UI bersama)
+    │   └── (Navbar dan komponen UI bersama)
     │
     ├── config/
-    │   └── (Konfigurasi dan pengelolaan path)
+    │   └── paths.py
     │
     ├── page/
-    │   │
-    │   ├── Home/
-    │   │   └── page.py
-    │   │
-    │   ├── Manager/
-    │   │   └── page.py
-    │   │
-    │   ├── Map/
-    │   │   └── page.py
-    │   │
-    │   ├── Profile/
-    │   │   └── page.py
-    │   │
-    │   ├── Record/
-    │   │   └── page.py
-    │   │
-    │   └── Time/
-    │       └── page.py
+    │   ├── Home/page.py
+    │   ├── Kamala/page.py
+    │   ├── Manager/page.py
+    │   ├── Map/page.py
+    │   ├── Profile/page.py
+    │   ├── Record/page.py
+    │   └── Time/page.py
     │
     ├── service/
     │   ├── tracker.py
@@ -170,10 +166,12 @@ JAGJAG/
     │   ├── weather_manager.py
     │   ├── profile_manager.py
     │   ├── alarm_manager.py
+    │   ├── location_store.py
     │   └── crash_log.py
     │
     └── util/
-        └── (Utilitas perhitungan dan pengolahan data)
+        ├── math_body_health.py
+        └── math_location.py
 ```
 
 **Keterangan:**
@@ -361,7 +359,7 @@ Fungsi utama:
 | `tracker.py` | Mengelola Pipeline GPS, filter koordinat, deteksi jeda, segmentasi rute, dan simulasi Desktop. |
 | `heading.py` | Mengelola HeadingFilter dan pengolahan arah mata angin. |
 | `history_manager.py` | Menghitung jarak, durasi aktivitas, membersihkan koordinat, dan menyimpan riwayat. |
-| `weather_manager.py` | Mengambil, memproses, dan menyimpan cache informasi cuaca BMKG. |
+| `weather_manager.py` | Mengambil, memproses, menyimpan cache, dan menyediakan fallback offline untuk cuaca Open-Meteo. |
 | `profile_manager.py` | Mengelola data profil pengguna. |
 | `alarm_manager.py` | Mengelola jadwal pengingat dan integrasi notifikasi. |
 | `crash_log.py` | Menangkap dan menyimpan error aplikasi. |
@@ -409,7 +407,7 @@ Versi Desktop dapat digunakan untuk menguji antarmuka dan sebagian besar alur ap
 
 - Python 3.11 atau lebih baru.
 - Git (opsional).
-- Koneksi internet untuk memuat peta dan informasi cuaca BMKG.
+- Koneksi internet untuk memuat peta dan informasi cuaca Open-Meteo.
 
 Periksa versi Python:
 
@@ -466,7 +464,7 @@ Aplikasi akan dijalankan melalui jendela Desktop.
 Berikut langkah pengujian fitur pada Desktop:
 
 1. **Profile:** Buat profil dengan mengisi nama, tanggal lahir, berat badan, dan tinggi badan.
-2. **Home:** Periksa informasi cuaca dan prakiraan BMKG.
+2. **Home:** Periksa informasi cuaca dan prakiraan berdasarkan lokasi pengguna.
 3. **Record:** Tekan Start untuk menjalankan simulasi aktivitas berjalan.
 4. **STOP:** Tekan tombol STOP dua kali untuk mengakhiri aktivitas.
 5. **Map:** Periksa apakah rute yang telah direkam tersimpan dalam riwayat.
