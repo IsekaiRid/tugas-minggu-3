@@ -23,14 +23,24 @@ from content.util.math_location import (
     valid_weight,
 )
 
+# ---------- Mode diagnosa / ringan ----------
+# Log menunjukkan ANR (UI thread macet) setelah rekaman dimulai. Matikan fitur
+# berat dulu; nyalakan satu per satu setelah GPS terbukti masuk.
+ENABLE_COMPASS = False   # sensor accelerometer + magnetometer
+ENABLE_GLIDE = False     # animasi marker (banyak marker_layer.update)
+ENABLE_POLL = True       # polling get_current_position (jalur yang sama dengan Home)
+USE_STREAM = False       # True = Geolocator stream kedua + foreground service
+ALLOW_NETWORK_FALLBACK = True  # GPS belum dapat sinyal -> pakai lokasi jaringan (kurang akurat)
+SHOW_DEBUG = True        # tampilkan penghitung S/P/E di kartu status
+
 STOP_CONFIRM_SECONDS = 3
 WATCHDOG_STALE = 30.0
 GPS_INTERVAL_MS = 1500
 
 # ---------- Cadangan GPS ----------
-POLL_INTERVAL = 2.0        # detik antar percobaan polling
+POLL_INTERVAL = 1.5        # detik antar percobaan polling
 POLL_STALE_AFTER = 4.0     # polling aktif jika stream diam selama ini
-POLL_TIMEOUT = 10          # detik per get_current_position
+POLL_TIMEOUT = 15          # detik per get_current_position
 STREAM_FALLBACK_S = 15.0   # stream belum pernah hidup -> coba tanpa foreground service
 
 # Pratinjau posisi mentah / warm start
@@ -46,7 +56,7 @@ GLIDE_STEPS = 4
 GLIDE_SECONDS = 0.35
 
 # ---------- Kompas ----------
-COMPASS_INTERVAL_MS = 250       # interval sensor (dulu 150, dikurangi supaya tidak membebani)
+COMPASS_INTERVAL_MS = 500       # interval sensor (dulu 150, dikurangi supaya tidak membebani)
 COMPASS_UI_MIN_INTERVAL = 0.15  # detik, batas update ikon kompas
 COMPASS_UI_MIN_DELTA = 2.0      # derajat, perubahan minimal agar ikon diupdate
 GPS_HEADING_MIN_SPEED = 1.0     # m/s, di bawah ini arah GPS tidak dipercaya
@@ -208,6 +218,11 @@ class RecordPage:
         self._started_mono = 0.0
         self._fgs_enabled = True    # foreground service notifikasi
         self._poll_force_lm = True  # polling lewat LocationManager langsung
+        self._n_stream = 0
+        self._n_poll = 0
+        self._n_net = 0
+        self._n_err = 0
+        self._last_err = ""
         self.gps_status = ""
 
         self.compass = MagCompass()
@@ -439,6 +454,8 @@ class RecordPage:
         self._last_stream = 0.0
         self._fgs_enabled = True
         self._poll_force_lm = True
+        self._n_stream = self._n_poll = self._n_err = self._n_net = 0
+        self._last_err = ""
         self.gps_status = ""
         self.centered = False
         self._shown_pos = None
@@ -458,10 +475,13 @@ class RecordPage:
 
         try:
             if self.ctx.is_mobile:
-                self._start_stream()
-                self._start_compass()
+                if USE_STREAM:
+                    self._start_stream()
+                if ENABLE_COMPASS:
+                    self._start_compass()
                 self._spawn(self._warm_start)
-                self._spawn(self._poll_gps)
+                if ENABLE_POLL:
+                    self._spawn(self._poll_gps)
             else:
                 self._spawn(simulate_walk, self.pipeline, lambda: self.session.recording)
         except Exception as e:
@@ -573,6 +593,8 @@ class RecordPage:
 
     def _on_geo_error(self, e):
         print("[record] geo error:", repr(getattr(e, "data", e)))
+        self._n_err += 1
+        self._last_err = str(getattr(e, "data", e))[:50]
         self.gps_status = f"GPS error: {str(getattr(e, 'data', e))[:60]}"
 
     def _on_position(self, e):
@@ -603,11 +625,36 @@ class RecordPage:
                     raise
                 except Exception as ex:
                     fails += 1
+                    self._n_err += 1
+                    self._last_err = (repr(ex) or "timeout")[:50]
                     print("[record] poll gagal:", repr(ex))
                     if fails % 2 == 0:
                         # ganti metode: LocationManager <-> fused
                         self._poll_force_lm = not self._poll_force_lm
+                    if ALLOW_NETWORK_FALLBACK:
+                        await self._poll_network(geo)
             await asyncio.sleep(POLL_INTERVAL)
+
+    async def _poll_network(self, geo):
+        """GPS belum dapat fix: ambil lokasi jaringan (akurasi rendah) supaya
+        peta dan jalur tidak kosong. Tetap lewat filter akurasi pipeline."""
+        try:
+            pos = await asyncio.wait_for(
+                geo.get_current_position(
+                    configuration=fg.GeolocatorConfiguration(
+                        accuracy=fg.GeolocatorPositionAccuracy.LOW
+                    )
+                ),
+                8,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as ex:
+            print("[record] poll jaringan gagal:", repr(ex))
+            return
+        if pos:
+            print("[record] poll jaringan:", pos.latitude, pos.longitude)
+            self._handle_position(pos, source="net")
 
     def _handle_position(self, pos, source="stream"):
         s = self.session
@@ -617,6 +664,11 @@ class RecordPage:
         self._last_raw = now
         if source == "stream":
             self._last_stream = now
+            self._n_stream += 1
+        elif source == "net":
+            self._n_net += 1
+        else:
+            self._n_poll += 1
 
         # Pakai jam perangkat: pos.timestamp bisa berzona tidak jelas
         # sehingga titik terbuang oleh filter waktu di _on_pipeline_data.
@@ -642,7 +694,8 @@ class RecordPage:
 
         ok = self.pipeline.feed(pos.latitude, pos.longitude, acc, ts)
         if ok:
-            self.gps_status = f"GPS aktif (±{acc:.0f} m)"
+            label = "Lokasi jaringan" if source == "net" else "GPS aktif"
+            self.gps_status = f"{label} (±{acc:.0f} m)"
         else:
             self.gps_status = f"Sinyal lemah (±{acc:.0f} m), coba di tempat terbuka"
 
@@ -718,7 +771,7 @@ class RecordPage:
         self.human.visible = True
         self._cancel_glide()
 
-        if animate and self._shown_pos is not None:
+        if ENABLE_GLIDE and animate and self._shown_pos is not None:
             self._glide_task = self._spawn(self._glide, self._shown_pos, (lat, lon))
             return
 
@@ -916,9 +969,17 @@ class RecordPage:
             lines.append(direction)
         if s.marker_pos and self.gps_status:
             lines.append(self.gps_status)
+        if SHOW_DEBUG:
+            lines.append(
+                f"{'STREAM' if USE_STREAM else 'POLL'} "
+                f"S:{self._n_stream} P:{self._n_poll} N:{self._n_net} E:{self._n_err}"
+            )
+            if self._last_err:
+                lines.append(self._last_err)
         self._set_text(self.status, "\n".join(lines))
 
-        self._apply_heading_visuals(update=True)
+        if ENABLE_COMPASS:
+            self._apply_heading_visuals(update=True)
 
     async def _watchdog(self):
         while self.session.recording:
@@ -931,7 +992,8 @@ class RecordPage:
             # Stream belum pernah hidup: kemungkinan foreground service diblokir
             # (sering di ColorOS). Pasang ulang tanpa notifikasi; polling tetap jalan.
             if (
-                not self._last_stream
+                USE_STREAM
+                and not self._last_stream
                 and self._fgs_enabled
                 and waited > STREAM_FALLBACK_S
             ):
@@ -948,7 +1010,7 @@ class RecordPage:
                 )
                 continue
 
-            if time.time() - self._last_raw > WATCHDOG_STALE:
+            if USE_STREAM and time.time() - self._last_raw > WATCHDOG_STALE:
                 self.gps_status = "Sinyal hilang, mendaftar ulang GPS..."
                 try:
                     self._start_stream()
