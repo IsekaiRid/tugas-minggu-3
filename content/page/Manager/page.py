@@ -34,7 +34,7 @@ class App:
         
         self.clipboard = ft.Clipboard()
         self.share = ft.Share()
-        self.geolocator = fg.Geolocator()  # hanya untuk cek/minta izin
+        self.geolocator = fg.Geolocator()
 
         self.notifications = None
         if fn is not None:
