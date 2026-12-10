@@ -178,6 +178,7 @@ class RecordPage:
         self.ctx = ctx
         self.session = RecordSession()
         self.pipeline = self.geo = self._ticker_task = self._motion_task = None
+        self.mag = None   # magnetometer (kompas HP)
         self.heading = HeadingFilter()
         self.stop_armed = self.centered = self.visible = False
         self._dialog_open = False
@@ -226,6 +227,16 @@ class RecordPage:
     # ---------- lifecycle ----------
     async def on_enter(self):
         self.visible = True
+        if self.ctx.is_mobile and self.mag is None:
+            with suppress(Exception):   # gagal sensor tidak boleh menggagalkan halaman
+                self.mag = ft.Magnetometer(
+                    enabled=True,
+                    on_reading=lambda e: self.heading.update(
+                        math.degrees(math.atan2(-e.x, e.y)) % 360.0, None, sensor=True))
+                self.ctx.page.services.append(self.mag)
+                self.ctx.page.update()
+        if self._motion_task is None or self._motion_task.done():
+            self._motion_task = self._spawn(self._motion_loop)
         if self.session.recording:
             self._redraw_all()
             self._ensure_loops()
@@ -234,6 +245,11 @@ class RecordPage:
 
     async def on_leave(self):
         self.visible = False
+        if self.mag is not None:
+            with suppress(Exception):
+                self.ctx.page.services.remove(self.mag)
+                self.ctx.page.update()
+            self.mag = None
 
     def suspend_ui(self):
         self.foreground = False
@@ -416,7 +432,7 @@ class RecordPage:
             return
         s.add_point(lat, lon, data.get("seg", 0), data.get("speed"),
                     data.get("accuracy") or data.get("acc"), ts)
-        if s.marker_pos:
+        if s.marker_pos and not self.ctx.is_mobile:   # di HP arah dari sensor + GPS
             self.heading.update_track(*s.marker_pos)
         if self.ui_active and s.marker_pos:
             self._sync_segment_polyline(len(s.segments) - 1)
@@ -505,18 +521,20 @@ class RecordPage:
             self._spawn(self._center, lat, lon)
 
     async def _motion_loop(self):
-        while self.session.recording:
+        # jalan selama halaman terbuka (bukan hanya saat merekam) supaya kompas selalu hidup
+        while self.visible or self.session.recording:
             await asyncio.sleep(FRAME_DT)
-            if not self.ui_active or self._target_pos is None:
+            if not self.ui_active:
                 continue
-            self._visual_pos = self._visual_pos or self._target_pos
-            (t_lat, t_lon), (v_lat, v_lon) = self._target_pos, self._visual_pos
             moved = False
-            if _haversine_m(v_lat, v_lon, t_lat, t_lon) > 0.05:
-                self._visual_pos = (v_lat + (t_lat - v_lat) * MARKER_LERP,
-                                    v_lon + (t_lon - v_lon) * MARKER_LERP)
-                self.human.coordinates, self.human.visible = _ll(*self._visual_pos), True
-                moved = True
+            if self._target_pos is not None:
+                self._visual_pos = self._visual_pos or self._target_pos
+                (t_lat, t_lon), (v_lat, v_lon) = self._target_pos, self._visual_pos
+                if _haversine_m(v_lat, v_lon, t_lat, t_lon) > 0.05:
+                    self._visual_pos = (v_lat + (t_lat - v_lat) * MARKER_LERP,
+                                        v_lon + (t_lon - v_lon) * MARKER_LERP)
+                    self.human.coordinates, self.human.visible = _ll(*self._visual_pos), True
+                    moved = True
             target_h = self.heading.value()
             if target_h is not None:
                 nh = _lerp_angle_deg(self._visual_heading, float(target_h), HEADING_LERP)
