@@ -37,6 +37,7 @@ MAX_BRIDGE_SPEED = 15.0     # m/dtk, di atas ini dianggap tidak masuk akal
 BRIDGE_OPACITY = 0.55
 SIGNAL_LOST_SECONDS = 5.0
 POLY_CHUNK = 60             # titik per potongan polyline yang di-cache
+USE_MAGNETOMETER = True    # set False untuk mengecek apakah sensor penyebab crash
 
 
 def fmt_clock(seconds, paused=False):
@@ -227,14 +228,19 @@ class RecordPage:
     # ---------- lifecycle ----------
     async def on_enter(self):
         self.visible = True
-        if self.ctx.is_mobile and self.mag is None:
-            with suppress(Exception):   # gagal sensor tidak boleh menggagalkan halaman
+        if USE_MAGNETOMETER and self.ctx.is_mobile and self.mag is None:
+            try:   # gagal sensor tidak boleh menggagalkan halaman
                 self.mag = ft.Magnetometer(
                     enabled=True,
+                    interval=ft.Duration(milliseconds=200),
                     on_reading=lambda e: self.heading.update(
-                        math.degrees(math.atan2(-e.x, e.y)) % 360.0, None, sensor=True))
+                        math.degrees(math.atan2(-e.x, e.y)) % 360.0, None, sensor=True),
+                    on_error=lambda e: print("[record] magnetometer error:", e.message))
                 self.ctx.page.services.append(self.mag)
                 self.ctx.page.update()
+            except Exception as e:
+                print("[record] magnetometer gagal:", repr(e))
+                self.mag = None
         if self._motion_task is None or self._motion_task.done():
             self._motion_task = self._spawn(self._motion_loop)
         if self.session.recording:
@@ -526,24 +532,27 @@ class RecordPage:
             await asyncio.sleep(FRAME_DT)
             if not self.ui_active:
                 continue
-            moved = False
-            if self._target_pos is not None:
-                self._visual_pos = self._visual_pos or self._target_pos
-                (t_lat, t_lon), (v_lat, v_lon) = self._target_pos, self._visual_pos
-                if _haversine_m(v_lat, v_lon, t_lat, t_lon) > 0.05:
-                    self._visual_pos = (v_lat + (t_lat - v_lat) * MARKER_LERP,
-                                        v_lon + (t_lon - v_lon) * MARKER_LERP)
-                    self.human.coordinates, self.human.visible = _ll(*self._visual_pos), True
-                    moved = True
-            target_h = self.heading.value()
-            if target_h is not None:
-                nh = _lerp_angle_deg(self._visual_heading, float(target_h), HEADING_LERP)
-                if abs(nh - self._visual_heading) > 0.05:
-                    self._visual_heading = nh
-                    self._apply_heading_visuals(nh)
-                    moved = True
-            if moved:
-                self.marker_layer.update()
+            try:
+                moved = False
+                if self._target_pos is not None:
+                    self._visual_pos = self._visual_pos or self._target_pos
+                    (t_lat, t_lon), (v_lat, v_lon) = self._target_pos, self._visual_pos
+                    if _haversine_m(v_lat, v_lon, t_lat, t_lon) > 0.05:
+                        self._visual_pos = (v_lat + (t_lat - v_lat) * MARKER_LERP,
+                                            v_lon + (t_lon - v_lon) * MARKER_LERP)
+                        self.human.coordinates, self.human.visible = _ll(*self._visual_pos), True
+                        moved = True
+                target_h = self.heading.value()
+                if target_h is not None:
+                    nh = _lerp_angle_deg(self._visual_heading, float(target_h), HEADING_LERP)
+                    if abs(nh - self._visual_heading) > 0.5:   # sebelumnya 0.05
+                        self._visual_heading = nh
+                        self._apply_heading_visuals(nh)
+                        moved = True
+                if moved:
+                    self.marker_layer.update()
+            except Exception as e:
+                print("[record] motion error:", repr(e))
 
     async def _center(self, lat, lon):
         h = self.heading.value()
