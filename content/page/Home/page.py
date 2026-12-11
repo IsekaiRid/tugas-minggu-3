@@ -1,6 +1,7 @@
 import inspect
 import logging
 import time
+from contextlib import suppress
 from datetime import datetime
 
 import flet as ft
@@ -72,8 +73,10 @@ class HomePage:
         self.ctx = ctx
         self._loading = False
         self._signature = None
+        self._now_signature = None
         self._ok_at = 0.0  # waktu (monotonic) terakhir berhasil memuat cuaca
         self._coords = None  # koordinat yang dipakai pada pemuatan terakhir
+        self._fetch_task = None
         self.kamala_dialog = KamalaMascotDialog(ctx.page)
 
         self.location = txt("Memuat lokasi...", size=14, max_lines=1, expand=True)
@@ -127,17 +130,22 @@ class HomePage:
                 self.kamala_dialog.open_profile_setup()
             except Exception:
                 logging.exception("Gagal membuka dialog profil")
-        await self.refresh_weather()
+        if self._fetch_task is None or self._fetch_task.done():
+            self._fetch_task = self.ctx.page.run_task(self.refresh_weather)
 
     async def on_leave(self):
-        pass
+        if self._fetch_task is not None and not self._fetch_task.done():
+            with suppress(Exception):
+                self._fetch_task.cancel()
+        self._fetch_task = None
 
     # ---------------- cuaca ----------------
 
     def _set_status(self, text):
         if self.status.value != text:
             self.status.value = text
-            self.status.update()
+            with suppress(Exception):
+                self.status.update()
 
     async def _on_refresh(self, e):
         await self.refresh_weather(force=True)
@@ -178,27 +186,39 @@ class HomePage:
             now_dt = WeatherManager._dt(now_slot["dt"])
             desc = now_slot.get("desc") or ""
 
-            self.location.value = str(result.get("location") or "-")
-            self.temp.value = _num(now_slot.get("t"), "°")
-            self.desc.value = desc or "-"
-            self.icon.icon = WeatherManager.icon_for(desc, now_dt.hour)
-            self.hu.value = _num(now_slot.get("hu"), "%")
-            self.ws.value = _num(now_slot.get("ws"), " km/j")
-            self.tcc.value = _num(now_slot.get("tcc"), "%")
+            loc_val = str(result.get("location") or "-")
+            temp_val = _num(now_slot.get("t"), "°")
+            desc_val = desc or "-"
+            icon_val = WeatherManager.icon_for(desc, now_dt.hour)
+            hu_val = _num(now_slot.get("hu"), "%")
+            ws_val = _num(now_slot.get("ws"), " km/j")
+            tcc_val = _num(now_slot.get("tcc"), "%")
+
+            now_sig = (loc_val, temp_val, desc_val, str(icon_val), hu_val, ws_val, tcc_val)
+            if now_sig != self._now_signature:
+                self._now_signature = now_sig
+                self.location.value = loc_val
+                self.temp.value = temp_val
+                self.desc.value = desc_val
+                self.icon.icon = icon_val
+                self.hu.value = hu_val
+                self.ws.value = ws_val
+                self.tcc.value = tcc_val
+                with suppress(Exception):
+                    self.now_card.update()
 
             if result.get("stale"):
-                self.status.value = "Data tersimpan (offline) · Sumber: BMKG"
+                status_val = "Data tersimpan (offline) · Sumber: BMKG"
             elif result.get("fetched_at"):
                 jam = datetime.fromtimestamp(result["fetched_at"]).strftime("%H:%M")
-                self.status.value = f"Diperbarui {jam} · Sumber: BMKG"
+                status_val = f"Diperbarui {jam} · Sumber: BMKG"
             else:
-                self.status.value = "Sumber: BMKG"
+                status_val = "Sumber: BMKG"
+            self._set_status(status_val)
 
-            # Hanya update bagian yang berubah, bukan seluruh halaman
-            self.now_card.update()
-            self.status.update()
             if self._update_forecast(upcoming):
-                self.forecast.update()
+                with suppress(Exception):
+                    self.forecast.update()
 
             if not result.get("stale"):
                 self._ok_at = time.monotonic()

@@ -8,7 +8,7 @@ dependencies = [
     "flet-map==1.1.4",
     "flet-geolocator==1.1.4",
     "flet-notifications==1.1.4",
-    "flet-charts",
+    "flet-charts==1.1.4",
     "certifi",
 ]
 
@@ -38,5 +38,5 @@ splash_dark_color = "#FFFFFF"
 "android.permission.POST_NOTIFICATIONS" = true
 "android.permission.WAKE_LOCK" = true
 "android.permission.SCHEDULE_EXACT_ALARM" = true
-"android.permission.BODY_SENSORS" = true
-"android.permission.HIGH_SAMPLING_RATE_SENSORS" = true
+"android.permission.BODY_SENSORS" = false
+"android.permission.HIGH_SAMPLING_RATE_SENSORS" = false

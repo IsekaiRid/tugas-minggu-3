@@ -1,4 +1,3 @@
-
 import asyncio
 import math
 import time
@@ -157,6 +156,8 @@ class RecordPage:
         self._last_rx = self._started_mono = self._anchor = 0.0   # semua monotonic
         self._shown_heading = 0.0
         self._shown_pos = None
+        self._last_timer_str = "00:00:00"
+        self._last_status_str = "Menunggu GPS..."
         self._last_center_ts = 0.0
         self._last_center_pos = None
         self._center_busy = False
@@ -226,15 +227,15 @@ class RecordPage:
         _log("on_enter")
         self.visible = True
         self._mag_blocked = False
-        self._attach_mag()
         self._ensure_loop()
         if self.session.recording:
+            self._attach_mag()
             self._redraw_all()
         elif not self._dialog_open:
             self._spawn(self._open_dialog_delayed)
 
     async def _open_dialog_delayed(self):
-        await asyncio.sleep(0.5)   # biarkan Flutter selesai render peta
+        await asyncio.sleep(0.25)
         if self.visible and not self.session.recording and not self._dialog_open:
             self._open_start_dialog()
 
@@ -333,9 +334,10 @@ class RecordPage:
                 return
             state["busy"] = True
             try:
-                message.visible = False
-                with suppress(Exception):
-                    message.update()
+                if message.visible:
+                    message.visible = False
+                    with suppress(Exception):
+                        message.update()
                 ok, err = await self._preflight()
                 if not ok:
                     return warn(err)
@@ -392,6 +394,8 @@ class RecordPage:
         self.gps_status = ""
         self.centered = False
         self._shown_pos = None
+        self._last_timer_str = "00:00:00"
+        self._last_status_str = "Menunggu GPS..."
         self._last_center_ts, self._last_center_pos = 0.0, None
         self.heading.reset()
         self._stable, self._tail, self._poly_cache = [], [], {}
@@ -405,6 +409,7 @@ class RecordPage:
         self.pipeline = Pipeline(on_data=self._on_pipeline_data, weight_kg=weight)
         try:
             if self.ctx.is_mobile:
+                self._attach_mag()
                 await self._start_stream()
             else:
                 self._spawn(simulate_walk, self.pipeline, lambda: self.session.recording)
@@ -415,7 +420,8 @@ class RecordPage:
         self.stop_row.visible = True
         self._ensure_loop()
         with suppress(Exception):
-            self.view.update()
+            self.stop_row.update()
+            self.status_card.update()
         return True
 
     def _geo_config(self):
@@ -541,9 +547,11 @@ class RecordPage:
         before = len(self._stable[idx])
         self._stable[idx], self._tail[idx] = self._build_markers(
             idx, segs[idx], self.session.gaps.get(idx, ()))
-        self.live_layer.polylines = [m for ms in self._tail for m in ms]
-        with suppress(Exception):
-            self.live_layer.update()
+        new_live = [m for ms in self._tail for m in ms]
+        if new_live != self.live_layer.polylines:
+            self.live_layer.polylines = new_live
+            with suppress(Exception):
+                self.live_layer.update()
         if len(self._stable[idx]) != before:
             self.done_layer.polylines = [m for ms in self._stable for m in ms]
             with suppress(Exception):
@@ -576,10 +584,12 @@ class RecordPage:
         with suppress(Exception):
             self.compass.rotate(self._shown_heading, update=True)
         if self.human.visible:
-            self.human_icon.rotate = ft.Rotate(
+            target_rotate = ft.Rotate(
                 angle=0 if self.follow_heading else math.radians(self._shown_heading))
-            with suppress(Exception):
-                self.human_icon.update()
+            if self.human_icon.rotate != target_rotate:
+                self.human_icon.rotate = target_rotate
+                with suppress(Exception):
+                    self.human_icon.update()
 
     async def _on_toggle_follow(self, follow):
         self.human.rotate = follow
@@ -657,7 +667,7 @@ class RecordPage:
         s = self.session
         now = time.time()
         duration = s.active_seconds(now)
-        self.timer.value = fmt_clock(duration, s.paused)
+        timer_str = fmt_clock(duration, s.paused)
         calories = calories_from_movement(s.distance_m, duration, self._weight())
         if self._last_rx and time.monotonic() - self._last_rx > SIGNAL_LOST_SECONDS:
             self.gps_status = "Sinyal hilang, jalur akan disambung otomatis"
@@ -674,9 +684,20 @@ class RecordPage:
             tag = "OFF (banjir)" if self._mag_blocked else (
                 f"{self._mag_rate:.0f}/dtk" if self.mag is not None else "-")
             lines.append(f"dbg kompas: {tag}")
-        self.status.value = "\n".join(lines)
-        with suppress(Exception):
-            self.status_card.update()
+        status_str = "\n".join(lines)
+
+        changed_controls = []
+        if timer_str != self._last_timer_str:
+            self._last_timer_str = timer_str
+            self.timer.value = timer_str
+            changed_controls.append(self.timer)
+        if status_str != self._last_status_str:
+            self._last_status_str = status_str
+            self.status.value = status_str
+            changed_controls.append(self.status)
+        for ctrl in changed_controls:
+            with suppress(Exception):
+                ctrl.update()
 
         if self._geom_dirty:
             self._sync_geometry()
@@ -737,6 +758,7 @@ class RecordPage:
             return
         self._set_armed(False)
         self._stop_stream()
+        self._detach_mag()
         if self.pipeline:
             with suppress(Exception):
                 self.pipeline.flush()

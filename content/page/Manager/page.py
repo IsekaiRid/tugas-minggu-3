@@ -31,7 +31,7 @@ class App:
         self.pages = {}
         self.current = None
         self._nav_lock = asyncio.Lock()
-        
+
         self.clipboard = ft.Clipboard()
         self.share = ft.Share()
         self.geolocator = fg.Geolocator()
@@ -72,17 +72,19 @@ class App:
         page.services.extend(services)
 
         page.on_app_lifecycle_state_change = self._on_lifecycle
-        page.add(ft.SafeArea(
-            expand=True,
-            content=ft.Container(
-            padding=ft.Padding(left=6, right=6),
-            content=ft.Column(
-                [self.stack, self.navbar.view],
-                spacing=0,
+        page.add(
+            ft.SafeArea(
                 expand=True,
-            ),
-        ),
-        ))
+                content=ft.Container(
+                    padding=ft.Padding(left=6, right=6),
+                    content=ft.Column(
+                        [self.stack, self.navbar.view],
+                        spacing=0,
+                        expand=True,
+                    ),
+                ),
+            )
+        )
 
         await self.navigate("Home")
         page.run_task(self._startup_tasks)
@@ -103,6 +105,7 @@ class App:
         if self.notifications is None:
             return
 
+        await asyncio.sleep(0.8)
         data = Paths.read_json(Paths.SCHEDULES)
         for item in data if isinstance(data, list) else []:
             try:
@@ -125,7 +128,6 @@ class App:
             obj.view.visible = False
             self.pages[name] = obj
             self.stack.controls.append(obj.view)
-            self.page.update()
         return obj
 
     async def navigate(self, name):

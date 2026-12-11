@@ -32,26 +32,53 @@ def age_alpha(days):
     return max(MIN_ALPHA, 0.6 / days)
 
 
+def _history_signature(entries):
+    if not entries:
+        return ()
+    parts = []
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        segs = item.get("segments") or []
+        seg_counts = tuple(len(s) for s in segs if isinstance(s, (list, tuple)))
+        parts.append((
+            item.get("id"),
+            item.get("date"),
+            item.get("distance_m"),
+            item.get("calories"),
+            seg_counts,
+        ))
+    return tuple(parts)
+
+
 def build_items(entries, today=None):
     """Ubah riwayat jadi daftar item gambar (segmen, alpha, label, jangkar)."""
     today = today or datetime.date.today()
     items = []
     for entry in reversed(entries):
+        if not isinstance(entry, dict):
+            continue
         try:
             day = datetime.date.fromisoformat(entry["date"])
-        except (KeyError, ValueError):
+        except (KeyError, ValueError, TypeError):
             continue
-        segments = [s for s in entry.get("segments", []) if len(s) >= 2]
+        segments = [
+            s for s in entry.get("segments", [])
+            if isinstance(s, (list, tuple)) and len(s) >= 2
+        ]
         if not segments:
             continue
         days = (today - day).days
         longest = max(segments, key=len)
+        anchor = longest[len(longest) // 2]
+        if not isinstance(anchor, (list, tuple)) or len(anchor) < 2:
+            continue
         items.append({
             "segments": segments,
             "alpha": age_alpha(days),
             "width": 4 if days <= 0 else 3,
             "label": f"{day.day} {MONTHS[day.month - 1]} {day.year}",
-            "anchor": longest[len(longest) // 2],
+            "anchor": anchor,
         })
     return items
 
@@ -67,15 +94,15 @@ def make_tile_layer():
 # ---------- Helper statistik ----------
 def _entry_distance_km(entry):
     d = entry.get("distance_m")
-    if isinstance(d, (int, float)):
-        return d / 1000.0
+    if isinstance(d, (int, float)) and math.isfinite(d):
+        return max(0.0, float(d)) / 1000.0
     return path_length_haversine(entry.get("segments", [])) / 1000.0
 
 
 def _entry_kcal(entry, km, weight_kg):
     c = entry.get("calories")
-    if isinstance(c, (int, float)):
-        return float(c)
+    if isinstance(c, (int, float)) and math.isfinite(c):
+        return max(0.0, float(c))
     return km * weight_kg * KCAL_PER_KG_PER_KM
 
 
@@ -88,6 +115,8 @@ def daily_stats(entries, days, weight_kg=DEFAULT_WEIGHT_KG, today=None):
         buckets[d] = {"date": d, "km": 0.0, "kcal": 0.0, "sessions": 0}
 
     for entry in entries:
+        if not isinstance(entry, dict):
+            continue
         try:
             day = datetime.date.fromisoformat(entry["date"])
         except (KeyError, ValueError, TypeError):
@@ -104,7 +133,7 @@ def daily_stats(entries, days, weight_kg=DEFAULT_WEIGHT_KG, today=None):
 
 def nice_max(value):
     """Batas atas sumbu Y yang rapi."""
-    if value <= 0:
+    if value <= 0 or not math.isfinite(value):
         return 4.0
     exp = math.floor(math.log10(value))
     base = 10 ** exp
@@ -118,10 +147,30 @@ def fmt_axis(v):
     return f"{v:.0f}" if v >= 10 or float(v).is_integer() else f"{v:.1f}"
 
 
+def _extract_start_latlon(entry):
+    if not isinstance(entry, dict):
+        return None
+    start = entry.get("start")
+    if isinstance(start, dict):
+        lat, lon = start.get("lat"), start.get("lon")
+    elif isinstance(start, (list, tuple)) and len(start) >= 2:
+        lat, lon = start[0], start[1]
+    else:
+        return None
+    try:
+        lat_f, lon_f = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lat_f) and math.isfinite(lon_f)):
+        return None
+    return lat_f, lon_f
+
+
 class MapPage:
     def __init__(self, ctx):
         self.ctx = ctx
         self._latest_id = None
+        self._last_sig = None
 
         self.polylines = fm.PolylineLayer(polylines=[])
         self.labels = fm.MarkerLayer(markers=[])
@@ -159,19 +208,39 @@ class MapPage:
         )
 
     async def on_enter(self):
-        history = HistoryManager.load()
-        self.empty.visible = not history
-        self._draw(build_items(history))
-        self.view.update()
+        raw_history = HistoryManager.load()
+        history = raw_history if isinstance(raw_history, list) else []
+        has_history = len(history) > 0
+        sig = _history_signature(history)
 
-        if history and history[0].get("id") != self._latest_id:
-            self._latest_id = history[0].get("id")
-            start = history[0]["start"]
+        need_update = False
+        if self.empty.visible != (not has_history):
+            self.empty.visible = not has_history
+            need_update = True
+
+        if sig != self._last_sig:
+            self._last_sig = sig
+            self._draw(build_items(history))
+            need_update = True
+
+        if need_update:
             try:
-                await self.map.move_to(
-                    destination=fm.MapLatitudeLongitude(start["lat"], start["lon"]))
+                self.view.update()
             except Exception as e:
-                print("[map] move_to gagal:", repr(e))
+                print("[map] view.update gagal:", repr(e))
+
+        if has_history:
+            first = history[0] if isinstance(history[0], dict) else {}
+            entry_id = first.get("id")
+            if entry_id != self._latest_id:
+                coords = _extract_start_latlon(first)
+                if coords is not None:
+                    self._latest_id = entry_id
+                    try:
+                        await self.map.move_to(
+                            destination=fm.MapLatitudeLongitude(*coords))
+                    except Exception as e:
+                        print("[map] move_to gagal:", repr(e))
 
     async def on_leave(self):
         pass
@@ -181,23 +250,49 @@ class MapPage:
         for it in items:
             color = ft.Colors.with_opacity(it["alpha"], ORANGE)
             for seg in it["segments"]:
-                lines.append(fm.PolylineMarker(
-                    coordinates=[fm.MapLatitudeLongitude(la, lo) for la, lo in seg],
-                    color=color, stroke_width=it["width"],
-                    stroke_cap=ft.StrokeCap.ROUND, stroke_join=ft.StrokeJoin.ROUND,
-                ))
-            la, lo = it["anchor"]
-            labels.append(fm.Marker(
-                coordinates=fm.MapLatitudeLongitude(la, lo), width=120, height=30,
-                content=ft.Container(
-                    alignment=ft.Alignment.CENTER,
+                coords = []
+                for pt in seg:
+                    if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                        try:
+                            la, lo = float(pt[0]), float(pt[1])
+                            if math.isfinite(la) and math.isfinite(lo):
+                                coords.append(fm.MapLatitudeLongitude(la, lo))
+                        except (TypeError, ValueError):
+                            continue
+                if len(coords) >= 2:
+                    lines.append(fm.PolylineMarker(
+                        coordinates=coords,
+                        color=color,
+                        stroke_width=it["width"],
+                        stroke_cap=ft.StrokeCap.ROUND,
+                        stroke_join=ft.StrokeJoin.ROUND,
+                    ))
+            try:
+                la, lo = float(it["anchor"][0]), float(it["anchor"][1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if math.isfinite(la) and math.isfinite(lo):
+                labels.append(fm.Marker(
+                    coordinates=fm.MapLatitudeLongitude(la, lo),
+                    width=140,
+                    height=32,
                     content=ft.Container(
-                        content=ft.Text(it["label"], size=12, color="#1A1A1A"),
-                        bgcolor=ft.Colors.with_opacity(0.9 * it["alpha"], "#FFFFFF"),
-                        border_radius=8, padding=5, opacity=max(it["alpha"], 0.4),
+                        alignment=ft.Alignment.CENTER,
+                        content=ft.Container(
+                            content=ft.Text(
+                                it["label"],
+                                size=11,
+                                color="#1A1A1A",
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                            ),
+                            bgcolor=ft.Colors.with_opacity(0.9 * it["alpha"], "#FFFFFF"),
+                            border_radius=8,
+                            padding=ft.Padding.symmetric(horizontal=6, vertical=4),
+                            opacity=max(it["alpha"], 0.4),
+                        ),
                     ),
-                ),
-            ))
+                ))
         self.polylines.polylines = lines
         self.labels.markers = labels
 
@@ -266,7 +361,8 @@ class MapPage:
 
     async def _open_chart_dialog(self, e):
         page = self.ctx.page
-        history = HistoryManager.load()
+        raw_history = HistoryManager.load()
+        history = raw_history if isinstance(raw_history, list) else []
         weight = self._weight()
         state = {"metric": "km", "days": 7}
 
@@ -276,7 +372,7 @@ class MapPage:
 
         def make_toggle(label, handler):
             b = button(label, handler, bgcolor=GREY)
-            b.width = 96
+            b.expand = True
             return b
 
         async def pick_metric_km(ev):
@@ -330,7 +426,6 @@ class MapPage:
                 except Exception:
                     pass  # belum terpasang di halaman saat render pertama
 
-        # isi awal (tanpa update karena dialog belum tampil)
         stats0 = daily_stats(history, state["days"], weight)
         chart_box.content = self._build_chart(stats0, state["metric"])
         summary.value = (
@@ -347,17 +442,19 @@ class MapPage:
                 modal=True,
                 bgcolor=SURFACE,
                 title=ft.Text("Aktivitas"),
-                content=ft.Column(
-                    [
-                        ft.Row([btn_km, btn_kcal], spacing=8),
-                        ft.Row([btn_7, btn_30], spacing=8),
-                        unit_label,
-                        chart_box,
-                        summary,
-                    ],
-                    tight=True,
-                    spacing=10,
-                    width=320,
+                content=ft.Container(
+                    width=340,
+                    content=ft.Column(
+                        [
+                            ft.Row([btn_km, btn_kcal], spacing=8),
+                            ft.Row([btn_7, btn_30], spacing=8),
+                            unit_label,
+                            chart_box,
+                            summary,
+                        ],
+                        tight=True,
+                        spacing=10,
+                    ),
                 ),
                 actions=[button("Tutup", close, bgcolor=GREY)],
             )
