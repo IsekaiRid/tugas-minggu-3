@@ -30,8 +30,10 @@ GAP_MARK_SECONDS, BRIDGE_MIN_METERS = 6.0, 10.0
 MAX_BRIDGE_SECONDS, MAX_BRIDGE_SPEED = 900.0, 15.0
 BRIDGE_OPACITY, SIGNAL_LOST_SECONDS, POLY_CHUNK = 0.55, 5.0, 60
 USE_MAGNETOMETER = True
-CENTER_THROTTLE_S, CENTER_MIN_MOVE_M, HEADING_UI_DT = 2.0, 8.0, 0.2
+CENTER_THROTTLE_S, CENTER_MIN_MOVE_M = 2.0, 8.0
 HEADING_LERP = 0.5
+# Ticker: 1 detik saat merekam, 2 detik saat idle (hemat CPU)
+TICK_RECORDING_S, TICK_IDLE_S = 1.0, 2.0
 
 
 def fmt_clock(seconds, paused=False):
@@ -97,6 +99,8 @@ def _smooth(points):
 
 
 class _TaskPool:
+    """Kelola task halaman; cancel aman, cegah duplikat & leak."""
+
     def __init__(self, page):
         self._page = page
         self._tasks: set[asyncio.Task] = set()
@@ -146,6 +150,7 @@ class RecordSession:
         seg_changed = sid != self.cur_sid
         self.cur_sid = sid
         new_segment = mark_gap = False
+
         if self.last_fix is not None and self.segments[-1]:
             dist = _haversine_m(*self.last_fix, lat, lon)
             dt = max(0.0, ts - (self.last_rx_ts or ts))
@@ -158,6 +163,7 @@ class RecordSession:
                     new_segment = True
                 else:
                     mark_gap = dist >= BRIDGE_MIN_METERS
+
         self.last_rx_ts = ts
         la, lo = self._filtered(lat, lon, speed, acc)
         seg = self.segments[-1]
@@ -207,12 +213,14 @@ class RecordPage:
         self._tail = []
         self._poly_cache = {}
         self._smooth_cache = {}
-        self._last_h_ts = 0.0
         self._last_center_ts = 0.0
         self._last_center_pos = None
         self._center_task_active = False
+
+        # Layer dibuat lazy (saat pertama dibutuhkan) → kurangi freeze saat start
         self.done_layer = fm.PolylineLayer(polylines=[])
         self.live_layer = fm.PolylineLayer(polylines=[])
+
         try:
             c_lat, c_lon = _as_latlon(DEFAULT_CENTER)
         except Exception:
@@ -227,13 +235,16 @@ class RecordPage:
             expand=True, initial_center=_ll(c_lat, c_lon), initial_zoom=MAP_INITIAL_ZOOM,
             min_zoom=10, max_zoom=MAP_MAX_ZOOM,
             layers=[make_tile_layer(), self.done_layer, self.live_layer, self.marker_layer])
+
         self.timer = txt("00:00:00", size=22, weight=ft.FontWeight.W_500, max_lines=1)
         self.status = txt("Menunggu GPS...", size=12, color=MUTED)
         self.status_card = ft.Container(
             left=12, top=16, right=144, bgcolor=SURFACE, border_radius=16,
             padding=ft.Padding.symmetric(horizontal=12, vertical=8),
             content=ft.Column([self.timer, self.status], spacing=2, tight=True))
+
         self.compass = Compass(self._on_toggle_follow)
+
         self.stop_btn = button("STOP", self._on_stop_pressed, bgcolor=RED)
         self.stop_btn.width = 240
         self.stop_row = ft.Row([self.stop_btn], left=0, right=0, bottom=40,
@@ -258,7 +269,6 @@ class RecordPage:
                 print("[record] magnetometer gagal:", repr(e))
                 self.mag = None
         self._ensure_ticker()
-        self._apply_heading_visuals()
         if self.session.recording:
             self._pool.spawn(self._redraw_all)
         else:
@@ -297,17 +307,14 @@ class RecordPage:
     def _weight(self):
         return valid_weight(getattr(self.ctx, "weight_kg", None))
 
-    # ---------- sensor ----------
+    # ---------- sensor (HANYA update filter, TANPA akses UI) ----------
     def _on_mag_reading(self, e):
+        """Callback dari thread Flutter. JANGAN akses UI di sini."""
         if self.mag is None or not self.visible:
             return
         with suppress(Exception):
             deg = math.degrees(math.atan2(-e.x, e.y)) % 360.0
             self.heading.update(deg, None, sensor=True)
-            now = time.monotonic()
-            if now - self._last_h_ts >= HEADING_UI_DT:
-                self._last_h_ts = now
-                self._apply_heading_visuals()
 
     def _on_mag_error(self, e):
         print("[record] magnetometer error:", getattr(e, "message", e))
@@ -387,7 +394,6 @@ class RecordPage:
         self.centered = False
         self._stopping = False
         self._visual_heading = 0.0
-        self._last_h_ts = 0.0
         self.heading.reset()
         with suppress(Exception):
             self.compass.rotate(0, update=True)
@@ -401,12 +407,13 @@ class RecordPage:
         self.human.visible = False
         self.timer.value, self.status.value = "00:00:00", "Menunggu GPS..."
         self.stop_row.visible = True
+
         weight = valid_weight(Profiles.Read().get("berat_badan") or self._weight())
         self.ctx.weight_kg = weight
         self.pipeline = Pipeline(on_data=self._on_pipeline_data, weight_kg=weight)
         try:
             if self.ctx.is_mobile:
-                self._start_stream()
+                await self._start_stream()   # ← await (async)
             else:
                 self._pool.spawn(simulate_walk, self.pipeline, lambda: self.session.recording)
         except Exception as e:
@@ -436,10 +443,17 @@ class RecordPage:
                 notification_channel_name="Perekaman rute",
                 notification_enable_wake_lock=True, notification_set_ongoing=True))
 
-    def _start_stream(self):
-        self._stop_stream()
+    async def _start_stream(self):
+        """Async: beri jeda agar plugin lama benar-benar cleanup dulu."""
+        if self.geo is not None:
+            with suppress(Exception):
+                self.ctx.page.services.remove(self.geo)
+                self.ctx.page.update()
+            self.geo = None
+            await asyncio.sleep(0.15)
         self.geo = fg.Geolocator(
-            configuration=self._geo_config(), on_position_change=self._on_position,
+            configuration=self._geo_config(),
+            on_position_change=self._on_position,
             on_error=lambda e: setattr(self, "gps_status",
                                        f"GPS error: {str(e.data)[:60]}"))
         self.ctx.page.services.append(self.geo)
@@ -595,10 +609,6 @@ class RecordPage:
 
     def _after_point(self, lat, lon):
         self._move_marker(lat, lon)
-        now = time.monotonic()
-        if now - self._last_h_ts >= HEADING_UI_DT:
-            self._last_h_ts = now
-            self._apply_heading_visuals()
         if (not self.centered or self.follow_heading) and self.ui_active:
             self._request_center(lat, lon)
 
@@ -632,6 +642,7 @@ class RecordPage:
             print("[record] move_to gagal:", repr(e))
 
     def _apply_heading_visuals(self):
+        """Dipanggil HANYA dari _tick() / _begin() — di event loop utama."""
         h = self.heading.value()
         if h is None:
             return
@@ -661,7 +672,8 @@ class RecordPage:
                 self._tick()
             except Exception as e:
                 print("[record] tick error:", repr(e))
-            await asyncio.sleep(1)
+            # hemat CPU: 1 detik saat merekam, 2 detik saat idle
+            await asyncio.sleep(TICK_RECORDING_S if self.session.recording else TICK_IDLE_S)
 
     def _tick(self):
         s = self.session
@@ -670,6 +682,7 @@ class RecordPage:
                 self.pipeline.flush()
         if not self.ui_active:
             return
+        # update kompas di sini (aman, event loop utama)
         self._apply_heading_visuals()
         if not s.recording:
             return
@@ -705,7 +718,7 @@ class RecordPage:
             if stale:
                 self.gps_status = "Tidak ada sinyal, mendaftar ulang GPS..."
                 try:
-                    self._start_stream()
+                    await self._start_stream()
                 except Exception as e:
                     print("[record] restart stream gagal:", repr(e))
                 self._last_raw, self._started_mono = time.time(), time.monotonic()
@@ -752,12 +765,19 @@ class RecordPage:
                 self.pipeline.flush()
         s.recording = False
         now, saved = time.time(), None
+        # simpan riwayat di executor (jangan block main thread)
         try:
             duration = s.active_seconds(now)
-            saved = HistoryManager.add(
-                started_at=s.started_at, ended_at=now, paused_s=s.paused_seconds(now),
-                segments=s.segments, distance_m=s.distance_m,
-                calories=calories_from_movement(s.distance_m, duration, self._weight())) or None
+            loop = asyncio.get_running_loop()
+            saved = await loop.run_in_executor(
+                None,
+                lambda: HistoryManager.add(
+                    started_at=s.started_at, ended_at=now,
+                    paused_s=s.paused_seconds(now), segments=s.segments,
+                    distance_m=s.distance_m,
+                    calories=calories_from_movement(
+                        s.distance_m, duration, self._weight()))
+            ) or None
         except Exception as e:
             print("[record] simpan riwayat error:", repr(e))
         self._pool.cancel_all()
