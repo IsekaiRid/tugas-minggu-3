@@ -21,7 +21,8 @@ GREY, RED, DARK_RED = "#9E9E9E", "#CA1111", "#7A0A0A"
 STOP_CONFIRM_SECONDS = 3
 WATCHDOG_STALE, WATCHDOG_FIRST_FIX = 30.0, 90.0
 GPS_INTERVAL_MS = 1000
-FRAME_DT, MARKER_LERP, HEADING_LERP = 1 / 30, 0.25, 0.30
+FRAME_DT, MARKER_LERP, HEADING_LERP = 1 / 15, 0.35, 0.50
+HEADING_UI_DT, HEADING_MIN_DELTA = 0.2, 2.0   # kompas: maks 5x/dtk, abaikan selisih < 2 derajat
 MARKER_SIZE, MAP_INITIAL_ZOOM, MAP_MAX_ZOOM = 20, 16, 21
 
 MIN_SEGMENT_METERS = 0.6
@@ -189,9 +190,12 @@ class RecordPage:
         self.gps_status = ""
         self._visual_pos = self._target_pos = None
         self._visual_heading = 0.0
-        self._seg_polys = []   # per segmen: list polyline (solid + bridge)
+        self._stable = []      # per segmen: polyline yang tidak berubah lagi
+        self._tail = []        # per segmen: potongan terakhir yang masih tumbuh
         self._poly_cache = {}  # potongan polyline penuh
-        self.poly_layer = fm.PolylineLayer(polylines=[])
+        self._last_h_ts = 0.0
+        self.done_layer = fm.PolylineLayer(polylines=[])
+        self.live_layer = fm.PolylineLayer(polylines=[])
 
         try:
             c_lat, c_lon = _as_latlon(DEFAULT_CENTER)
@@ -206,11 +210,11 @@ class RecordPage:
         self.map = fm.Map(
             expand=True, initial_center=_ll(c_lat, c_lon), initial_zoom=MAP_INITIAL_ZOOM,
             min_zoom=10, max_zoom=MAP_MAX_ZOOM,
-            layers=[make_tile_layer(), self.poly_layer, self.marker_layer])
+            layers=[make_tile_layer(), self.done_layer, self.live_layer, self.marker_layer])
 
         self.timer = txt("00:00:00", size=22, weight=ft.FontWeight.W_500, max_lines=1)
         self.status = txt("Menunggu GPS...", size=12, color=MUTED)
-        status_card = ft.Container(
+        self.status_card = ft.Container(
             left=12, top=16, right=144, bgcolor=SURFACE, border_radius=16,
             padding=ft.Padding.symmetric(horizontal=12, vertical=8),
             content=ft.Column([self.timer, self.status], spacing=2, tight=True))
@@ -223,7 +227,7 @@ class RecordPage:
                                alignment=ft.MainAxisAlignment.CENTER, visible=False)
         self.view = ft.Container(
             bgcolor=BG, expand=True,
-            content=ft.Stack([self.map, status_card, self.compass.view, self.stop_row], expand=True))
+            content=ft.Stack([self.map, self.status_card, self.compass.view, self.stop_row], expand=True))
 
     # ---------- lifecycle ----------
     async def on_enter(self):
@@ -350,7 +354,8 @@ class RecordPage:
         self._visual_heading = 0.0
         self.heading.reset()
         self.compass.rotate(0, update=False)
-        self._seg_polys, self.poly_layer.polylines = [], []
+        self._stable, self._tail = [], []
+        self.done_layer.polylines, self.live_layer.polylines = [], []
         self._poly_cache.clear()
         self.human.visible = False
         self.timer.value, self.status.value = "00:00:00", "Menunggu GPS..."
@@ -455,44 +460,54 @@ class RecordPage:
         return fm.PolylineMarker(**kw)
 
     def _build_markers(self, idx, seg, gaps):
-        """Bagian solid dipecah per POLY_CHUNK titik (tumpang 1 titik). Potongan
-        penuh di-cache, hanya potongan terakhir yang dihitung ulang."""
-        out = []
+        """Return (stable, tail). `stable` = potongan penuh + bridge (tidak berubah
+        lagi, dikirim ke done_layer). `tail` = potongan terakhir yang masih tumbuh
+        (live_layer, satu-satunya yang di-update tiap titik GPS)."""
+        stable, tail = [], []
 
-        def solid(a, b):
+        def solid(a, b, final):
             for st in range(a, b, POLY_CHUNK):
                 en = min(st + POLY_CHUNK + 1, b)
                 if en - st < 2:
                     continue
                 full, key = en - st == POLY_CHUNK + 1, (idx, st, en)
                 if full and key in self._poly_cache:
-                    out.append(self._poly_cache[key])
-                    continue
-                poly = self._poly([_ll(la, lo) for la, lo in _smooth(seg[st:en])])
-                if full:
-                    self._poly_cache[key] = poly
-                out.append(poly)
+                    poly = self._poly_cache[key]
+                else:
+                    poly = self._poly([_ll(la, lo) for la, lo in _smooth(seg[st:en])])
+                    if full:
+                        self._poly_cache[key] = poly
+                (tail if final and not full else stable).append(poly)
 
         begin = 0
         for j in sorted(gaps):
             if begin < j < len(seg):
-                solid(begin, j)
-                out.append(self._poly([_ll(*seg[j - 1]), _ll(*seg[j])], bridge=True))
+                solid(begin, j, False)
+                stable.append(self._poly([_ll(*seg[j - 1]), _ll(*seg[j])], bridge=True))
                 begin = j
-        solid(begin, len(seg))
-        return out
+        solid(begin, len(seg), True)
+        return stable, tail
 
     def _flush_polys(self):
-        self.poly_layer.polylines = [m for ms in self._seg_polys for m in ms]
+        self.done_layer.polylines = [m for ms in self._stable for m in ms]
+        self.live_layer.polylines = [m for ms in self._tail for m in ms]
 
     def _sync_segment_polyline(self, idx):
         segs = self.session.segments
         if not 0 <= idx < len(segs):
             return
-        self._seg_polys += [[]] * (idx + 1 - len(self._seg_polys))
-        self._seg_polys[idx] = self._build_markers(idx, segs[idx], self.session.gaps.get(idx, ()))
-        self._flush_polys()
-        self.poly_layer.update()
+        missing = idx + 1 - len(self._stable)
+        if missing > 0:
+            self._stable += [[] for _ in range(missing)]
+            self._tail += [[] for _ in range(missing)]
+        before = len(self._stable[idx])
+        self._stable[idx], self._tail[idx] = self._build_markers(
+            idx, segs[idx], self.session.gaps.get(idx, ()))
+        self.live_layer.polylines = [m for ms in self._tail for m in ms]
+        self.live_layer.update()
+        if len(self._stable[idx]) != before:   # layer besar hanya dikirim jika berubah
+            self.done_layer.polylines = [m for ms in self._stable for m in ms]
+            self.done_layer.update()
 
     def _redraw_all(self):
         segs, snapped = self.session.segments, None
@@ -502,11 +517,14 @@ class RecordPage:
             except Exception as e:
                 print("[record] road snap gagal:", repr(e))
         if snapped is not None:
-            self._seg_polys = [[self._poly([_ll(la, lo) for la, lo in sm])]
-                               if len(sm := _smooth(seg)) >= 2 else [] for seg in snapped]
+            self._stable = [[self._poly([_ll(la, lo) for la, lo in sm])]
+                            if len(sm := _smooth(seg)) >= 2 else [] for seg in snapped]
+            self._tail = [[] for _ in self._stable]
         else:
-            self._seg_polys = [self._build_markers(i, seg, self.session.gaps.get(i, ()))
-                               for i, seg in enumerate(segs)]
+            built = [self._build_markers(i, seg, self.session.gaps.get(i, ()))
+                     for i, seg in enumerate(segs)]
+            self._stable = [b[0] for b in built]
+            self._tail = [b[1] for b in built]
         self._flush_polys()
         if self.session.marker_pos:
             self._visual_pos = self._target_pos = self.session.marker_pos
@@ -533,7 +551,6 @@ class RecordPage:
             if not self.ui_active:
                 continue
             try:
-                moved = False
                 if self._target_pos is not None:
                     self._visual_pos = self._visual_pos or self._target_pos
                     (t_lat, t_lon), (v_lat, v_lon) = self._target_pos, self._visual_pos
@@ -541,16 +558,17 @@ class RecordPage:
                         self._visual_pos = (v_lat + (t_lat - v_lat) * MARKER_LERP,
                                             v_lon + (t_lon - v_lon) * MARKER_LERP)
                         self.human.coordinates, self.human.visible = _ll(*self._visual_pos), True
-                        moved = True
+                        self.marker_layer.update()
+                # arah: dibatasi 5x/dtk dan hanya jika selisih berarti (sensor kompas bising)
+                now = time.monotonic()
                 target_h = self.heading.value()
-                if target_h is not None:
-                    nh = _lerp_angle_deg(self._visual_heading, float(target_h), HEADING_LERP)
-                    if abs(nh - self._visual_heading) > 0.5:   # sebelumnya 0.05
-                        self._visual_heading = nh
-                        self._apply_heading_visuals(nh)
-                        moved = True
-                if moved:
-                    self.marker_layer.update()
+                if target_h is not None and now - self._last_h_ts >= HEADING_UI_DT:
+                    diff = ((float(target_h) - self._visual_heading + 180.0) % 360.0) - 180.0
+                    if abs(diff) > HEADING_MIN_DELTA:
+                        self._visual_heading = _lerp_angle_deg(
+                            self._visual_heading, float(target_h), HEADING_LERP)
+                        self._last_h_ts = now
+                        self._apply_heading_visuals(self._visual_heading)
             except Exception as e:
                 print("[record] motion error:", repr(e))
 
@@ -615,8 +633,7 @@ class RecordPage:
 
         if self.follow_heading and self._visual_pos:
             self._spawn(self._center, *self._visual_pos)
-        self.timer.update()
-        self.status.update()
+        self.status_card.update()
 
     async def _watchdog(self):
         while self.session.recording:
