@@ -18,8 +18,9 @@ from content.util.math_location import calories_from_movement, fmt_distance, val
 
 GREY, RED, DARK_RED = "#9E9E9E", "#CA1111", "#7A0A0A"
 STOP_CONFIRM_SECONDS = 3
-WATCHDOG_STALE, WATCHDOG_FIRST_FIX = 30.0, 180.0
-GPS_INTERVAL_MS = 1500
+WATCHDOG_STALE, WATCHDOG_FIRST_FIX = 40.0, 180.0
+RESTART_COOLDOWN_S = 60.0
+GPS_INTERVAL_MS = 2000
 FORCE_LOCATION_MANAGER = True   # hindari Fused (GMS) -> sensor gerak tidak dipacu 50-100 Hz
 MARKER_SIZE, MAP_INITIAL_ZOOM, MAP_MAX_ZOOM = 20, 16, 21
 
@@ -27,7 +28,7 @@ MARKER_SIZE, MAP_INITIAL_ZOOM, MAP_MAX_ZOOM = 20, 16, 21
 MIN_STEP_M = 0.3
 GAP_MARK_SECONDS, BRIDGE_MIN_METERS = 6.0, 10.0
 MAX_BRIDGE_SECONDS, MAX_BRIDGE_SPEED = 900.0, 15.0
-BRIDGE_OPACITY, SIGNAL_LOST_SECONDS, POLY_CHUNK = 0.55, 5.0, 60
+BRIDGE_OPACITY, SIGNAL_LOST_SECONDS, POLY_CHUNK = 0.55, 6.0, 60
 
 # sensor kompas
 USE_MAGNETOMETER = True
@@ -153,7 +154,7 @@ class RecordPage:
         self._loop_task = None
 
         self.gps_status = ""
-        self._last_rx = self._started_mono = self._anchor = 0.0   # semua monotonic
+        self._last_rx = self._started_mono = self._anchor = self._last_restart_mono = 0.0
         self._shown_heading = 0.0
         self._shown_pos = None
         self._last_timer_str = "00:00:00"
@@ -161,6 +162,7 @@ class RecordPage:
         self._last_center_ts = 0.0
         self._last_center_pos = None
         self._center_busy = False
+        self._restarting_geo = False
 
         # jalur
         self._stable, self._tail, self._poly_cache = [], [], {}
@@ -389,8 +391,9 @@ class RecordPage:
         s.reset()
         s.recording, s.started_at = True, time.time()
         self._stopping = False
+        self._restarting_geo = False
         self._started_mono = self._anchor = time.monotonic()
-        self._last_rx = 0.0
+        self._last_rx = self._last_restart_mono = 0.0
         self.gps_status = ""
         self.centered = False
         self._shown_pos = None
@@ -446,7 +449,7 @@ class RecordPage:
     async def _start_stream(self):
         if self.geo is not None:
             self._stop_stream()
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.25)
         self.geo = fg.Geolocator(
             configuration=self._geo_config(),
             on_position_change=self._on_position,
@@ -460,7 +463,9 @@ class RecordPage:
             self.geo = None
 
     async def _on_geo_error(self, e):
-        self.gps_status = f"GPS error: {str(getattr(e, 'data', e))[:60]}"
+        msg = f"GPS error: {str(getattr(e, 'data', e))[:60]}"
+        if msg != self.gps_status:
+            self.gps_status = msg
 
     async def _on_position(self, e):
         """Hanya mengisi state — TIDAK menyentuh UI."""
@@ -472,10 +477,13 @@ class RecordPage:
         now = time.time()
         ts = pos.timestamp.timestamp() if pos.timestamp else now
         acc = pos.accuracy or 0.0
-        self.heading.update(pos.heading, pos.speed)
+        if acc <= 80.0:
+            self.heading.update(pos.heading, pos.speed)
         ok = self.pipeline.feed(pos.latitude, pos.longitude, acc, ts)
-        self.gps_status = (f"GPS aktif (±{acc:.0f} m)" if ok
-                           else f"Sinyal lemah (±{acc:.0f} m)")
+        new_status = (f"GPS aktif (±{acc:.0f} m)" if ok
+                      else f"Sinyal lemah (±{acc:.0f} m)")
+        if new_status != self.gps_status:
+            self.gps_status = new_status
 
     def _on_pipeline_data(self, data):
         s = self.session
@@ -710,21 +718,25 @@ class RecordPage:
             self._maybe_center(*s.marker_pos)
 
     async def _check_gps(self):
-        if not self.ctx.is_mobile:
+        if not self.ctx.is_mobile or self._restarting_geo:
             return
         now = time.monotonic()
         if self._last_rx:
-            stale = now - max(self._last_rx, self._anchor) > WATCHDOG_STALE
+            stale = (now - self._last_rx > WATCHDOG_STALE) and (now - self._anchor > WATCHDOG_STALE)
         else:
             self.gps_status = f"Menunggu sinyal GPS ({int(now - self._started_mono)} dtk)..."
-            stale = now - self._anchor > WATCHDOG_FIRST_FIX
-        if stale:
+            stale = (now - self._anchor > WATCHDOG_FIRST_FIX)
+        if stale and (now - self._last_restart_mono >= RESTART_COOLDOWN_S):
+            self._restarting_geo = True
+            self._last_restart_mono = now
             self.gps_status = "Tidak ada sinyal, mendaftar ulang GPS..."
             try:
                 await self._start_stream()
             except Exception as e:
                 _log(f"restart stream err: {e!r}")
-            self._anchor = time.monotonic()
+            finally:
+                self._anchor = time.monotonic()
+                self._restarting_geo = False
 
     # ================= stop =================
     async def _on_stop_pressed(self, e):
