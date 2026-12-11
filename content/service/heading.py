@@ -5,11 +5,17 @@ DIRS = (
     "Selatan", "Barat Daya", "Barat", "Barat Laut",
 )
 
-SMOOTH = 0.35
-SENSOR_SMOOTH = 0.25   # kecilkan (mis. 0.15) kalau jarum gemetar saat diam
-MIN_SPEED = 0.6
-TRACK_MIN_M = 2.5
+# Smoothing
+GPS_SMOOTH = 0.35       # arah dari GPS/track
+SENSOR_SMOOTH = 0.25    # arah dari magnetometer
+MIN_SPEED = 0.6         # m/s, GPS heading diabaikan di bawah ini
+TRACK_MIN_M = 2.5       # jarak minimum untuk update track
 M_PER_DEG = 111320.0
+
+# Sensor quality gate — tolak pembacaan magnetometer yang tidak wajar
+SENSOR_MIN_VALID = 0.5  # magnitudo minimum (x²+y²) — di bawah ini dianggap noise
+SENSOR_OUTLIER_DEG = 60.0   # selisih > ini dari nilai sebelumnya dianggap outlier
+SENSOR_OUTLIER_MAX = 3      # berapa kali outlier berturut-turut sebelum diterima
 
 
 class HeadingFilter:
@@ -17,12 +23,16 @@ class HeadingFilter:
         self.reset()
 
     def reset(self):
+        # GPS / track
         self._sin = self._cos = 0.0
         self._has = False
-        self._ssin = self._scos = 0.0   # arah dari magnetometer
+        self._ref = None
+        # Magnetometer
+        self._ssin = self._scos = 0.0
         self._shas = False
-        self._ref = None  # titik acuan untuk bearing dari jalur
+        self._sensor_outliers = 0
 
+    # ---------- internal ----------
     def _push(self, deg, sensor=False):
         a = math.radians(deg)
         s, c = math.sin(a), math.cos(a)
@@ -36,26 +46,46 @@ class HeadingFilter:
         if not self._has:
             self._sin, self._cos, self._has = s, c, True
         else:
-            self._sin += SMOOTH * (s - self._sin)
-            self._cos += SMOOTH * (c - self._cos)
+            self._sin += GPS_SMOOTH * (s - self._sin)
+            self._cos += GPS_SMOOTH * (c - self._cos)
 
+    def _is_sensor_outlier(self, deg):
+        if not self._shas:
+            return False
+        cur = (math.degrees(math.atan2(self._ssin, self._scos)) + 360.0) % 360.0
+        diff = abs(((deg - cur + 180.0) % 360.0) - 180.0)
+        return diff > SENSOR_OUTLIER_DEG
+
+    # ---------- publik ----------
     def update(self, degrees, speed, sensor=False):
-        """Arah dari GPS (hanya saat bergerak) atau dari magnetometer (sensor=True)."""
         if degrees is None:
-            return
-        if not sensor and (speed is None or speed < MIN_SPEED):
             return
         try:
             deg = float(degrees)
         except (TypeError, ValueError):
             return
-        if not math.isfinite(deg) or deg < 0:  # -1 / NaN = arah tidak diketahui
+        if not math.isfinite(deg) or deg < 0:
             return
-        self._push(deg % 360.0, sensor)
+        deg %= 360.0
+
+        if sensor:
+            # tolak outlier berturut-turut, tapi setelah N kali terima juga
+            # (bisa jadi device memang berputar cepat)
+            if self._is_sensor_outlier(deg):
+                self._sensor_outliers += 1
+                if self._sensor_outliers < SENSOR_OUTLIER_MAX:
+                    return
+            else:
+                self._sensor_outliers = 0
+            self._push(deg, sensor=True)
+            return
+
+        # GPS heading hanya valid saat bergerak
+        if speed is None or speed < MIN_SPEED:
+            return
+        self._push(deg)
 
     def update_track(self, lat, lon):
-        """Arah dari jalur yang direkam. Jalan di desktop/simulasi dan tidak
-        bergantung pada kecepatan GPS."""
         if self._ref is None:
             self._ref = (lat, lon)
             return
@@ -67,11 +97,25 @@ class HeadingFilter:
         self._ref = (lat, lon)
 
     def value(self):
-        if self._shas:                      # sensor ada -> selalu dipakai
+        """Arah aktif: magnetometer jika ada, kalau tidak GPS/track."""
+        if self._shas:
             return (math.degrees(math.atan2(self._ssin, self._scos)) + 360.0) % 360.0
         if not self._has:
             return None
         return (math.degrees(math.atan2(self._sin, self._cos)) + 360.0) % 360.0
+
+    def has_sensor(self):
+        return self._shas
+
+    def has_gps(self):
+        return self._has
+
+    def magnitude(self):
+        if self._shas:
+            return math.hypot(self._ssin, self._scos)
+        if self._has:
+            return math.hypot(self._sin, self._cos)
+        return 0.0
 
     @staticmethod
     def label(heading):
