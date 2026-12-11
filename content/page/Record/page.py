@@ -22,7 +22,7 @@ STOP_CONFIRM_SECONDS = 3
 WATCHDOG_STALE, WATCHDOG_FIRST_FIX = 30.0, 90.0
 GPS_INTERVAL_MS = 1000
 FRAME_DT, MARKER_LERP, HEADING_LERP = 1 / 15, 0.35, 0.50
-HEADING_UI_DT, HEADING_MIN_DELTA = 0.2, 2.0   # kompas: maks 5x/dtk, abaikan selisih < 2 derajat
+HEADING_UI_DT, HEADING_MIN_DELTA = 0.2, 2.0
 MARKER_SIZE, MAP_INITIAL_ZOOM, MAP_MAX_ZOOM = 20, 16, 21
 
 MIN_SEGMENT_METERS = 0.6
@@ -31,14 +31,19 @@ EMA_ALPHA_MIN, EMA_ALPHA_MAX = 0.18, 0.55
 EMA_ACC_GOOD, EMA_ACC_BAD, EMA_SPEED_FAST = 5.0, 25.0, 6.0
 
 # Penyambung garis (bridge)
-GAP_MARK_SECONDS = 6.0      # tidak ada data >= ini dianggap sinyal putus
-BRIDGE_MIN_METERS = 10.0    # lompatan lebih kecil tidak perlu ditandai
-MAX_BRIDGE_SECONDS = 900.0  # jeda lebih lama -> segmen baru
-MAX_BRIDGE_SPEED = 15.0     # m/dtk, di atas ini dianggap tidak masuk akal
+GAP_MARK_SECONDS = 6.0
+BRIDGE_MIN_METERS = 10.0
+MAX_BRIDGE_SECONDS = 900.0
+MAX_BRIDGE_SPEED = 15.0
 BRIDGE_OPACITY = 0.55
 SIGNAL_LOST_SECONDS = 5.0
-POLY_CHUNK = 60             # titik per potongan polyline yang di-cache
-USE_MAGNETOMETER = True    # set False untuk mengecek apakah sensor penyebab crash
+POLY_CHUNK = 60
+USE_MAGNETOMETER = True
+
+# Throttle & guard
+CENTER_THROTTLE_S = 2.0
+CENTER_MIN_MOVE_M = 8.0
+TICK_POLY_INTERVAL_S = 1.0
 
 
 def fmt_clock(seconds, paused=False):
@@ -103,6 +108,36 @@ def _smooth(points):
     return _chaikin(_densify([_as_latlon(p) for p in points]))
 
 
+class _TaskPool:
+    """Kelola semua task halaman; cancel aman, cegah duplikat & leak."""
+
+    def __init__(self, page):
+        self._page = page
+        self._tasks: set[asyncio.Task] = set()
+        self._closed = False
+
+    def spawn(self, handler, *args):
+        if self._closed:
+            return None
+        task = self._page.run_task(handler, *args)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def cancel_all(self):
+        self._closed = True
+        for t in list(self._tasks):
+            t.cancel()
+        self._tasks.clear()
+
+    def reopen(self):
+        self._closed = False
+
+    @property
+    def closed(self):
+        return self._closed
+
+
 class RecordSession:
     def __init__(self):
         self.reset()
@@ -124,8 +159,6 @@ class RecordSession:
         return self.f_ema
 
     def add_point(self, lat, lon, sid, speed=None, acc=None, ts=None):
-        """Sinyal putus -> titik disambung ke segmen yang sama (ditandai bridge).
-        Segmen baru hanya dibuat jika sambungan tidak masuk akal."""
         ts = float(ts) if ts else time.time()
         lat, lon = float(lat), float(lon)
         seg_changed = sid != self.cur_sid
@@ -137,7 +170,7 @@ class RecordSession:
             dt = max(0.0, ts - (self.last_rx_ts or ts))
             jumped = dist >= BRIDGE_MIN_METERS and dt >= GAP_MARK_SECONDS
             if seg_changed or jumped:
-                self.f_ema = None  # cegah efek "meluncur" dari posisi lama
+                self.f_ema = None
                 ok = dt <= MAX_BRIDGE_SECONDS and dist / max(dt, 1.0) <= MAX_BRIDGE_SPEED
                 if seg_changed and not ok:
                     self.segments.append([])
@@ -180,20 +213,26 @@ class RecordPage:
         self.ctx = ctx
         self.session = RecordSession()
         self.pipeline = self.geo = self._ticker_task = self._motion_task = None
-        self.mag = None   # magnetometer (kompas HP)
+        self.mag = None
         self.heading = HeadingFilter()
         self.stop_armed = self.centered = self.visible = False
         self._dialog_open = False
+        self._stopping = False
         self.foreground = True
-        self._tasks = []
+        self._pool = _TaskPool(ctx.page)
         self._last_raw = self._started_mono = 0.0
         self.gps_status = ""
         self._visual_pos = self._target_pos = None
         self._visual_heading = 0.0
-        self._stable = []      # per segmen: polyline yang tidak berubah lagi
-        self._tail = []        # per segmen: potongan terakhir yang masih tumbuh
-        self._poly_cache = {}  # potongan polyline penuh
+        self._stable = []
+        self._tail = []
+        self._poly_cache = {}
+        self._smooth_cache = {}
         self._last_h_ts = 0.0
+        self._last_center_ts = 0.0
+        self._last_center_pos = None
+        self._center_task_active = False
+        self._last_poly_sync = 0.0
         self.done_layer = fm.PolylineLayer(polylines=[])
         self.live_layer = fm.PolylineLayer(polylines=[])
 
@@ -232,29 +271,33 @@ class RecordPage:
     # ---------- lifecycle ----------
     async def on_enter(self):
         self.visible = True
+        self._pool.reopen()
         if USE_MAGNETOMETER and self.ctx.is_mobile and self.mag is None:
-            try:   # gagal sensor tidak boleh menggagalkan halaman
+            try:
                 self.mag = ft.Magnetometer(
                     enabled=True,
                     interval=ft.Duration(milliseconds=200),
-                    on_reading=lambda e: self.heading.update(
-                        math.degrees(math.atan2(-e.x, e.y)) % 360.0, None, sensor=True),
-                    on_error=lambda e: print("[record] magnetometer error:", e.message))
+                    on_reading=self._on_mag_reading,
+                    on_error=self._on_mag_error)
                 self.ctx.page.services.append(self.mag)
                 self.ctx.page.update()
             except Exception as e:
                 print("[record] magnetometer gagal:", repr(e))
                 self.mag = None
         if self._motion_task is None or self._motion_task.done():
-            self._motion_task = self._spawn(self._motion_loop)
+            self._motion_task = self._pool.spawn(self._motion_loop)
         if self.session.recording:
-            self._redraw_all()
+            self._pool.spawn(self._redraw_all)
             self._ensure_loops()
         else:
             self._open_start_dialog()
 
     async def on_leave(self):
         self.visible = False
+        self._stop_stream()
+        self._pool.cancel_all()
+        self._ticker_task = self._motion_task = None
+        self._center_task_active = False
         if self.mag is not None:
             with suppress(Exception):
                 self.ctx.page.services.remove(self.mag)
@@ -267,7 +310,8 @@ class RecordPage:
     def resume_ui(self):
         self.foreground = True
         if self.session.recording and self.visible:
-            self._redraw_all()
+            self._pool.reopen()
+            self._pool.spawn(self._redraw_all)
             self._tick()
 
     @property
@@ -280,6 +324,16 @@ class RecordPage:
 
     def _weight(self):
         return valid_weight(getattr(self.ctx, "weight_kg", None))
+
+    # ---------- sensor callbacks ----------
+    def _on_mag_reading(self, e):
+        if self.mag is None or not self.visible:
+            return
+        with suppress(Exception):
+            self.heading.update(math.degrees(math.atan2(-e.x, e.y)) % 360.0, None, sensor=True)
+
+    def _on_mag_error(self, e):
+        print("[record] magnetometer error:", getattr(e, "message", e))
 
     # ---------- dialog & izin ----------
     def _open_start_dialog(self):
@@ -344,19 +398,26 @@ class RecordPage:
 
     # ---------- mulai & stream GPS ----------
     async def _begin(self):
+        self._pool.reopen()
         s = self.session
         s.reset()
         s.recording, s.started_at = True, time.time()
         self._started_mono, self._last_raw = time.monotonic(), 0.0
         self.gps_status = ""
         self.centered = False
+        self._stopping = False
         self._visual_pos = self._target_pos = None
         self._visual_heading = 0.0
         self.heading.reset()
         self.compass.rotate(0, update=False)
         self._stable, self._tail = [], []
-        self.done_layer.polylines, self.live_layer.polylines = [], []
         self._poly_cache.clear()
+        self._smooth_cache.clear()
+        self._last_center_ts = 0.0
+        self._last_center_pos = None
+        self._center_task_active = False
+        self._last_poly_sync = 0.0
+        self.done_layer.polylines, self.live_layer.polylines = [], []
         self.human.visible = False
         self.timer.value, self.status.value = "00:00:00", "Menunggu GPS..."
         self.stop_row.visible = True
@@ -368,26 +429,21 @@ class RecordPage:
             if self.ctx.is_mobile:
                 self._start_stream()
             else:
-                self._spawn(simulate_walk, self.pipeline, lambda: self.session.recording)
+                self._pool.spawn(simulate_walk, self.pipeline, lambda: self.session.recording)
         except Exception as e:
             print("[record] start stream error:", repr(e))
             s.recording = self.stop_row.visible = False
             return False
         self._ensure_loops()
-        self._spawn(self._watchdog)
+        self._pool.spawn(self._watchdog)
         self.view.update()
         return True
 
-    def _spawn(self, handler, *args):
-        task = self.ctx.page.run_task(handler, *args)
-        self._tasks.append(task)
-        return task
-
     def _ensure_loops(self):
         if self._ticker_task is None or self._ticker_task.done():
-            self._ticker_task = self._spawn(self._ticker)
+            self._ticker_task = self._pool.spawn(self._ticker)
         if self._motion_task is None or self._motion_task.done():
-            self._motion_task = self._spawn(self._motion_loop)
+            self._motion_task = self._pool.spawn(self._motion_loop)
 
     def _geo_config(self):
         best = fg.GeolocatorPositionAccuracy.BEST
@@ -419,8 +475,10 @@ class RecordPage:
             self.geo = None
 
     def _on_position(self, e):
+        if not self.session.recording or not self.visible:
+            return
         pos = e.position
-        if not self.session.recording or pos is None:
+        if pos is None:
             return
         self._last_raw = time.time()
         ts = pos.timestamp.timestamp() if pos.timestamp else self._last_raw
@@ -431,6 +489,8 @@ class RecordPage:
                            else f"Sinyal lemah (±{acc:.0f} m), coba di tempat terbuka")
 
     def _on_pipeline_data(self, data):
+        if not self.visible:
+            return
         s = self.session
         if "ev" in data:
             return s.handle_event(data["ev"], float(data.get("ts", time.time())))
@@ -443,26 +503,34 @@ class RecordPage:
             return
         s.add_point(lat, lon, data.get("seg", 0), data.get("speed"),
                     data.get("accuracy") or data.get("acc"), ts)
-        if s.marker_pos and not self.ctx.is_mobile:   # di HP arah dari sensor + GPS
+        if s.marker_pos and not self.ctx.is_mobile:
             self.heading.update_track(*s.marker_pos)
         if self.ui_active and s.marker_pos:
-            self._sync_segment_polyline(len(s.segments) - 1)
+            now = time.monotonic()
+            if now - self._last_poly_sync >= TICK_POLY_INTERVAL_S:
+                self._last_poly_sync = now
+                self._sync_segment_polyline(len(s.segments) - 1)
             self._set_target_position(*s.marker_pos)
 
-    # ---------- polyline: solid + bridge, dengan cache ----------
+    # ---------- polyline ----------
     def _poly(self, coords, bridge=False):
         kw = dict(coordinates=coords, stroke_cap=ft.StrokeCap.ROUND,
                   stroke_join=ft.StrokeJoin.ROUND, stroke_width=3 if bridge else 4,
                   color=ft.Colors.with_opacity(BRIDGE_OPACITY, ORANGE) if bridge else ORANGE)
         if bridge:
-            with suppress(TypeError):  # versi flet_map tanpa `dotted`: pakai garis pudar
+            with suppress(TypeError):
                 return fm.PolylineMarker(dotted=True, **kw)
         return fm.PolylineMarker(**kw)
 
+    def _smooth_chunk(self, seg_id, seg, st, en):
+        key = (seg_id, st, en)
+        pts = self._smooth_cache.get(key)
+        if pts is None:
+            pts = [_ll(la, lo) for la, lo in _smooth(seg[st:en])]
+            self._smooth_cache[key] = pts
+        return pts
+
     def _build_markers(self, idx, seg, gaps):
-        """Return (stable, tail). `stable` = potongan penuh + bridge (tidak berubah
-        lagi, dikirim ke done_layer). `tail` = potongan terakhir yang masih tumbuh
-        (live_layer, satu-satunya yang di-update tiap titik GPS)."""
         stable, tail = [], []
 
         def solid(a, b, final):
@@ -474,7 +542,7 @@ class RecordPage:
                 if full and key in self._poly_cache:
                     poly = self._poly_cache[key]
                 else:
-                    poly = self._poly([_ll(la, lo) for la, lo in _smooth(seg[st:en])])
+                    poly = self._poly(self._smooth_chunk(idx, seg, st, en))
                     if full:
                         self._poly_cache[key] = poly
                 (tail if final and not full else stable).append(poly)
@@ -505,15 +573,19 @@ class RecordPage:
             idx, segs[idx], self.session.gaps.get(idx, ()))
         self.live_layer.polylines = [m for ms in self._tail for m in ms]
         self.live_layer.update()
-        if len(self._stable[idx]) != before:   # layer besar hanya dikirim jika berubah
+        if len(self._stable[idx]) != before:
             self.done_layer.polylines = [m for ms in self._stable for m in ms]
             self.done_layer.update()
 
-    def _redraw_all(self):
-        segs, snapped = self.session.segments, None
+    async def _redraw_all(self):
+        if not self.visible:
+            return
+        segs = self.session.segments
+        snapped = None
         if self.road_snap_fn is not None:
             try:
-                snapped = self.road_snap_fn(segs)
+                loop = asyncio.get_running_loop()
+                snapped = await loop.run_in_executor(None, self.road_snap_fn, segs)
             except Exception as e:
                 print("[record] road snap gagal:", repr(e))
         if snapped is not None:
@@ -531,7 +603,9 @@ class RecordPage:
             self.human.coordinates = _ll(*self.session.marker_pos)
             self.human.visible = True
             self.marker_layer.update()
-        self.view.update()
+        if self.visible:
+            with suppress(Exception):
+                self.view.update()
 
     # ---------- marker & kamera ----------
     def _set_target_position(self, lat, lon):
@@ -542,10 +616,21 @@ class RecordPage:
             self.marker_layer.update()
         if not self.centered:
             self.centered = True
-            self._spawn(self._center, lat, lon)
+            self._spawn_center(lat, lon)
+
+    def _spawn_center(self, lat, lon):
+        if self._center_task_active or not self.ui_active:
+            return
+        self._center_task_active = True
+        self._pool.spawn(self._center_guarded, lat, lon)
+
+    async def _center_guarded(self, lat, lon):
+        try:
+            await self._center(lat, lon)
+        finally:
+            self._center_task_active = False
 
     async def _motion_loop(self):
-        # jalan selama halaman terbuka (bukan hanya saat merekam) supaya kompas selalu hidup
         while self.visible or self.session.recording:
             await asyncio.sleep(FRAME_DT)
             if not self.ui_active:
@@ -559,7 +644,6 @@ class RecordPage:
                                             v_lon + (t_lon - v_lon) * MARKER_LERP)
                         self.human.coordinates, self.human.visible = _ll(*self._visual_pos), True
                         self.marker_layer.update()
-                # arah: dibatasi 5x/dtk dan hanya jika selisih berarti (sensor kompas bising)
                 now = time.monotonic()
                 target_h = self.heading.value()
                 if target_h is not None and now - self._last_h_ts >= HEADING_UI_DT:
@@ -573,6 +657,12 @@ class RecordPage:
                 print("[record] motion error:", repr(e))
 
     async def _center(self, lat, lon):
+        now = time.monotonic()
+        if now - self._last_center_ts < CENTER_THROTTLE_S:
+            return
+        if self._last_center_pos and _haversine_m(*self._last_center_pos, lat, lon) < CENTER_MIN_MOVE_M:
+            return
+        self._last_center_ts, self._last_center_pos = now, (lat, lon)
         h = self.heading.value()
         try:
             await self.map.move_to(
@@ -588,11 +678,13 @@ class RecordPage:
         self.human.rotate = self.follow_heading
         self.human_icon.rotate = ft.Rotate(angle=0 if self.follow_heading else math.radians(h or 0))
         if update:
-            self.human_icon.update()
+            with suppress(Exception):
+                self.human_icon.update()
 
     async def _on_toggle_follow(self, follow):
         self._apply_heading_visuals()
-        self.marker_layer.update()
+        with suppress(Exception):
+            self.marker_layer.update()
         if follow and self.session.marker_pos:
             await self._center(*self.session.marker_pos)
         else:
@@ -611,7 +703,8 @@ class RecordPage:
     def _tick(self):
         s = self.session
         if self.pipeline:
-            self.pipeline.flush()
+            with suppress(Exception):
+                self.pipeline.flush()
         if not self.ui_active:
             return
         now = time.time()
@@ -632,8 +725,9 @@ class RecordPage:
         self.status.value = "\n".join(lines)
 
         if self.follow_heading and self._visual_pos:
-            self._spawn(self._center, *self._visual_pos)
-        self.status_card.update()
+            self._spawn_center(*self._visual_pos)
+        with suppress(Exception):
+            self.status_card.update()
 
     async def _watchdog(self):
         while self.session.recording:
@@ -656,18 +750,27 @@ class RecordPage:
 
     # ---------- stop ----------
     async def _on_stop_pressed(self, e):
-        if not self.session.recording:
+        if not self.session.recording or self._stopping:
             return
         if not self.stop_armed:
             self._set_armed(True)
-            self.ctx.page.run_task(self._disarm_later)
+            self._pool.spawn(self._disarm_later)
             return
         self._set_armed(False)
-        await self.stop_tracking()
+        self._stopping = True
+        try:
+            await self.stop_tracking()
+        finally:
+            self._stopping = False
 
     async def _disarm_later(self):
-        await asyncio.sleep(STOP_CONFIRM_SECONDS)
-        self._set_armed(False)
+        try:
+            await asyncio.sleep(STOP_CONFIRM_SECONDS)
+            self._set_armed(False)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            print("[record] disarm_later error:", repr(e))
 
     def _set_armed(self, armed):
         self.stop_armed = armed
@@ -677,30 +780,61 @@ class RecordPage:
             self.stop_btn.update()
 
     async def stop_tracking(self):
+        if not self.session.recording:
+            return
         s = self.session
         self._set_armed(False)
+
+        # 1. hentikan stream GPS lebih dulu
         self._stop_stream()
+
+        # 2. flush pipeline terakhir
         if self.pipeline:
-            self.pipeline.flush()
-        now, saved = time.time(), None
+            with suppress(Exception):
+                self.pipeline.flush()
+
+        # 3. set recording=False SEBELUM cancel task
         s.recording = False
+
+        # 4. simpan ke riwayat
+        now, saved = time.time(), None
         try:
             duration = s.active_seconds(now)
             saved = HistoryManager.add(
                 started_at=s.started_at, ended_at=now, paused_s=s.paused_seconds(now),
                 segments=s.segments, distance_m=s.distance_m,
-                calories=calories_from_movement(s.distance_m, duration, self._weight()))
+                calories=calories_from_movement(s.distance_m, duration, self._weight())) or None
         except Exception as e:
             print("[record] simpan riwayat error:", repr(e))
 
-        for t in self._tasks:
-            with suppress(Exception):
-                t.cancel()
-        self._tasks.clear()
+        # 5. cancel semua task halaman
+        self._pool.cancel_all()
         self._ticker_task = self._motion_task = None
-        self.compass.set_follow(False)
-        self.stop_row.visible = s.paused = self.human.visible = False
+        self._center_task_active = False
+
+        # 6. reset state UI
+        with suppress(Exception):
+            self.compass.set_follow(False)
+        self.stop_row.visible = False
+        s.paused = False
+        self.human.visible = False
         s.marker_pos = self._visual_pos = self._target_pos = None
-        self.ctx.snack("Perekaman disimpan ke riwayat" if saved
-                       else "Perekaman dihentikan (jalur terlalu pendek, tidak disimpan)")
-        await self.ctx.navigate("Home")
+        self.centered = False
+        self._last_center_ts = 0.0
+        self._last_center_pos = None
+        self._last_poly_sync = 0.0
+        with suppress(Exception):
+            self.stop_row.update()
+            self.human.update()
+            self.marker_layer.update()
+
+        # 7. feedback ke user
+        with suppress(Exception):
+            self.ctx.snack("Perekaman disimpan ke riwayat" if saved
+                           else "Perekaman dihentikan (jalur terlalu pendek, tidak disimpan)")
+
+        # 8. pindah halaman
+        try:
+            await self.ctx.navigate("Home")
+        except Exception as e:
+            print("[record] navigate Home gagal:", repr(e))
