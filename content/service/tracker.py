@@ -1,10 +1,3 @@
-"""Pipeline filter GPS + simulator desktop.
-
-Logika filter (akurasi, umur fix, lompatan, Kalman sederhana, jeda otomatis)
-dipindahkan apa adanya dari versi Kivy. Bedanya: titik tidak lagi dikirim
-lewat file antar-proses, melainkan lewat callback `on_data`. File
-track.jsonl tetap ditulis sebagai cadangan kalau aplikasi dimatikan OS.
-"""
 import asyncio
 import json
 import math
@@ -23,13 +16,15 @@ from content.util.math_location import (
 
 MAX_ACCURACY = 40.0
 FIRST_FIX_ACCURACY = 80.0
-MAX_AGE = 15.0
+POOR_ACCURACY_M = 20.0
+MAX_AGE = 30.0
 MIN_MOVE = 2.5
 PAUSE_MOVE = 5.0
 MAX_SPEED = 15.0
 PROCESS_NOISE = 3.0
 GAP_BREAK = 15.0
 PAUSE_AFTER = 8.0
+REJECT_NEW_SEG_LIMIT = 4
 
 
 class Pipeline:
@@ -60,14 +55,17 @@ class Pipeline:
 
         if persist:
             try:
-                open(self.live_path, "wb").close()
+                with open(self.live_path, "wb"):
+                    pass
             except OSError:
                 self.persist = False
 
     # ---------------- penyimpanan cadangan ----------------
 
     def flush(self):
-        if not self._buffer or not self.persist:
+        if not self._buffer:
+            return
+        if not self.persist:
             self._buffer.clear()
             return
         batch = "".join(self._buffer)
@@ -140,17 +138,22 @@ class Pipeline:
         except (TypeError, ValueError):
             return False
 
+        if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(t)):
+            return False
+
         if not is_valid_coord(lat, lon):
             return False
 
         now = time.time()
         age = now - t
-        if age > MAX_AGE or age < -5:
+        if age > MAX_AGE or age < -15.0:
             return False
 
         if not acc or acc <= 0:
             acc = 10.0
         acc = float(acc)
+        if not math.isfinite(acc):
+            acc = 10.0
 
         limit = FIRST_FIX_ACCURACY if self.var < 0 else MAX_ACCURACY
         if acc > limit:
@@ -170,7 +173,7 @@ class Pipeline:
         d_raw = distance_m(self.lat, self.lon, lat, lon)
         if dt > 0 and (d_raw / dt) > MAX_SPEED:
             self.rejects += 1
-            if self.rejects >= 3:
+            if self.rejects >= REJECT_NEW_SEG_LIMIT:
                 self._new_segment(lat, lon, acc, t)
                 return True
             return False
@@ -198,8 +201,11 @@ class Pipeline:
             self.move_ref = (self.lat, self.lon)
             self.last_move = t
 
+        min_move_req = MIN_MOVE * 1.5 if acc > POOR_ACCURACY_M else MIN_MOVE
+        pause_move_req = PAUSE_MOVE * 1.4 if acc > POOR_ACCURACY_M else PAUSE_MOVE
+
         moved_from_ref = distance_m(self.move_ref[0], self.move_ref[1], self.lat, self.lon)
-        if moved_from_ref >= PAUSE_MOVE:
+        if moved_from_ref >= pause_move_req:
             self.move_ref = (self.lat, self.lon)
             self.last_move = t
             if self.paused:
@@ -216,7 +222,7 @@ class Pipeline:
             self._saved_sid = self.sid
 
         d_saved = distance_m(self.saved[0], self.saved[1], self.lat, self.lon)
-        if d_saved >= MIN_MOVE:
+        if d_saved >= min_move_req:
             step_dt = max(0.0, t - self._last_saved_t) if self._saved_sid == self.sid else dt
             self._update_calories(d_saved, step_dt, speed_mps)
             self.saved = (self.lat, self.lon)
